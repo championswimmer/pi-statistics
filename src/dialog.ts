@@ -5,7 +5,14 @@
  * both horizontal `width` and vertical `maxRows` budgets, supports instant
  * timeframe & tab switching in memory, and exits cleanly to `/stats settings`.
  */
-import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  matchesKey,
+  truncateToWidth,
+  visibleWidth,
+  type Component,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
 import { aggregateStats } from "./aggregator.ts";
 import {
   formatCost,
@@ -23,6 +30,15 @@ import {
 } from "./format.ts";
 import type { StatisticsSettings } from "./settings.ts";
 import {
+  nextColumnSort,
+  renderTableHeader,
+  renderTableRow,
+  sortTableRows,
+  type ColumnSortState,
+  type TableColumn,
+  type TableHeaderSpan,
+} from "./table.ts";
+import {
   STATS_TABS,
   STATS_TAB_LABELS,
   TIME_FRAMES,
@@ -30,12 +46,15 @@ import {
   TIME_FRAME_LONG_LABELS,
   type AggregatedStats,
   type ModelSortBy,
+  type ModelStatRow,
   type NumberFormat,
   type SessionRecord,
+  type SessionSummaryRow,
   type SidecarCallRecord,
   type StatsTab,
   type TimeFrame,
   type ToolSourceMap,
+  type ToolStatRow,
 } from "./types.ts";
 
 /** Share of terminal rows the floating overlay may occupy. */
@@ -46,6 +65,16 @@ export function dialogMaxRows(termRows: number): number {
 }
 
 export type StatsDialogAction = "close" | "settings";
+export type SortableStatsTab = Exclude<StatsTab, "overview">;
+export type ColumnSortMap = Partial<Record<SortableStatsTab, ColumnSortState>>;
+
+interface ColumnHitbox {
+  columnId: string;
+  label: string;
+  y: number;
+  startX: number;
+  endX: number;
+}
 
 export interface StatsDialogCallbacks {
   onDone: (action: StatsDialogAction) => void;
@@ -64,6 +93,7 @@ export interface StatsDialogStateSnapshot {
   timeFrame: TimeFrame;
   numberFormat: NumberFormat;
   modelSortBy: ModelSortBy;
+  columnSorts?: ColumnSortMap;
 }
 
 export interface StatsDialogOptions {
@@ -77,12 +107,14 @@ export interface StatsDialogOptions {
   initialTimeFrame?: TimeFrame;
   initialNumberFormat?: NumberFormat;
   initialModelSortBy?: ModelSortBy;
+  initialColumnSorts?: ColumnSortMap;
+  mouseEnabled?: boolean;
   now?: number;
 }
 
 const SORT_CYCLE: readonly ModelSortBy[] = ["tokens", "cost", "calls"];
 
-export class StatsDialog {
+export class StatsDialog implements Component {
   private sessions: SessionRecord[];
   private sidecars: SidecarCallRecord[];
   private readonly toolSources: ToolSourceMap;
@@ -91,11 +123,14 @@ export class StatsDialog {
   private readonly liveCurrentSession?: SessionRecord;
   private readonly cb: StatsDialogCallbacks;
   private readonly fixedNow?: number;
+  private readonly mouseEnabled: boolean;
 
   private activeTab: StatsTab;
   private timeFrame: TimeFrame;
   private numberFormat: NumberFormat;
   private modelSortBy: ModelSortBy;
+  private columnSorts: ColumnSortMap;
+  private columnHitboxes: ColumnHitbox[] = [];
   private scrollOffset = 0;
   private rescanning = false;
   private statusMessage?: string;
@@ -118,6 +153,7 @@ export class StatsDialog {
     this.currentSessionId = options.currentSessionId;
     this.liveCurrentSession = options.liveCurrentSession;
     this.fixedNow = options.now;
+    this.mouseEnabled = options.mouseEnabled ?? true;
     this.theme = theme;
     this.cb = cb;
 
@@ -125,6 +161,7 @@ export class StatsDialog {
     this.timeFrame = options.initialTimeFrame ?? options.settings.defaultTimeFrame;
     this.numberFormat = options.initialNumberFormat ?? options.settings.numberFormat;
     this.modelSortBy = options.initialModelSortBy ?? options.settings.modelSortBy;
+    this.columnSorts = options.initialColumnSorts ? { ...options.initialColumnSorts } : {};
   }
 
   private readonly theme: DialogTheme;
@@ -135,6 +172,7 @@ export class StatsDialog {
       timeFrame: this.timeFrame,
       numberFormat: this.numberFormat,
       modelSortBy: this.modelSortBy,
+      columnSorts: { ...this.columnSorts },
     };
   }
 
@@ -273,6 +311,7 @@ export class StatsDialog {
     if (data === "o" || data === "O") {
       const idx = SORT_CYCLE.indexOf(this.modelSortBy);
       this.modelSortBy = SORT_CYCLE[(idx + 1) % SORT_CYCLE.length];
+      delete this.columnSorts.models;
       this.scrollOffset = 0;
       this.statusMessage = `Models sorted by ${this.modelSortBy}`;
       this.invalidate();
@@ -312,6 +351,86 @@ export class StatsDialog {
       this.invalidate();
       this.cb.requestRender();
     }
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (!this.mouseEnabled || event.button !== "left") {
+      return undefined;
+    }
+    if (event.type !== "press" && event.type !== "release" && event.type !== "click") {
+      return undefined;
+    }
+
+    const hit = this.columnHitboxes.find(
+      (h) => h.y === event.y && event.x >= h.startX && event.x < h.endX,
+    );
+    if (!hit) {
+      return undefined;
+    }
+
+    // Acknowledge press/release so TuiAltScreen dispatches the matching click event.
+    if (event.type === "press" || event.type === "release") {
+      return { handled: true, focus: event.type === "press", render: false };
+    }
+
+    if (this.activeTab === "overview") {
+      return undefined;
+    }
+
+    const tab = this.activeTab;
+    const next = nextColumnSort(this.columnSorts[tab], hit.columnId);
+    if (next) {
+      this.columnSorts[tab] = next;
+      this.statusMessage = `Sorted by ${hit.label} (${next.direction})`;
+    } else {
+      delete this.columnSorts[tab];
+      this.statusMessage = "Sort reset to default";
+    }
+    this.scrollOffset = 0;
+    this.invalidate();
+    this.cb.requestRender();
+    return { handled: true, render: true };
+  }
+
+  private registerHeaderHitboxes(
+    spans: readonly TableHeaderSpan[],
+    headerY: number,
+    innerWidth: number,
+  ): void {
+    const maxX = 1 + innerWidth;
+    for (const span of spans) {
+      const startX = 1 + span.startX;
+      const endX = Math.min(1 + span.endX, maxX);
+      if (startX < endX) {
+        this.columnHitboxes.push({
+          columnId: span.columnId,
+          label: span.label,
+          y: headerY,
+          startX,
+          endX,
+        });
+      }
+    }
+  }
+
+  private sliceVisibleRows(
+    rowLines: readonly string[],
+    bodyBudget: number,
+    fixedLines: number,
+    tagPrefix = "  ",
+  ): { visibleRows: readonly string[]; scrollTag: string } {
+    const listBudget = Math.max(1, bodyBudget - fixedLines);
+    const maxScroll = Math.max(0, rowLines.length - listBudget);
+    this.scrollOffset = Math.min(this.scrollOffset, maxScroll);
+    const visibleRows = rowLines.slice(
+      this.scrollOffset,
+      this.scrollOffset + listBudget,
+    );
+    const scrollTag =
+      rowLines.length > listBudget
+        ? `${tagPrefix}${this.theme.fg("dim", `[${this.scrollOffset + 1}-${Math.min(rowLines.length, this.scrollOffset + listBudget)}/${rowLines.length}]`)}`
+        : "";
+    return { visibleRows, scrollTag };
   }
 
   private renderTabHeader(innerWidth: number): string[] {
@@ -492,6 +611,7 @@ export class StatsDialog {
     stats: AggregatedStats,
     innerWidth: number,
     bodyBudget: number,
+    bodyStartY: number,
   ): string[] {
     const t = this.theme;
     const fmt = (n: number) => formatNumber(n, this.numberFormat);
@@ -505,105 +625,177 @@ export class StatsDialog {
       ];
     }
 
-    const summaryHeader =
-      `${pad}${t.fg("muted", `${stats.models.length} model(s)`)}  ` +
-      t.fg("dim", `sort: ${this.modelSortBy} (o)`);
-
     const wide = innerWidth >= 96;
     const medium = innerWidth >= 78;
-
-    let headerRow: string;
-    const rowLines: string[] = [];
+    const columns: TableColumn<ModelStatRow>[] = [];
+    const costCol = (width: number): TableColumn<ModelStatRow> => ({
+      id: "cost",
+      label: "Cost",
+      width,
+      align: "right",
+      sortValue: (m) => m.cost,
+      renderCell: (m) => t.fg("success", formatCost(m.cost)),
+    });
 
     if (wide) {
       const nameW = Math.max(22, innerWidth - 65);
-      const callsW = 7;
-      const inW = 8;
-      const outW = 8;
-      const crW = 8;
-      const hitW = 6;
-      const costW = showCost ? 8 : 0;
-      const shareW = 14;
-
-      headerRow =
-        pad +
-        padRight(t.fg("muted", "Model"), nameW) +
-        padLeft(t.fg("muted", "Calls"), callsW) +
-        padLeft(t.fg("muted", "Input"), inW) +
-        padLeft(t.fg("muted", "Output"), outW) +
-        padLeft(t.fg("muted", "CacheR"), crW) +
-        padLeft(t.fg("muted", "Hit%"), hitW) +
-        (showCost ? padLeft(t.fg("muted", "Cost"), costW) : "") +
-        "  " +
-        padRight(t.fg("muted", "Share"), shareW);
-
-      for (const m of stats.models) {
-        const bar = renderBar(m.tokenShare, 7, t);
-        const pct = padLeft(formatPercent(m.tokenShare), 6);
-        rowLines.push(
-          pad +
-            padRight(t.fg("text", m.displayName), nameW) +
-            padLeft(t.fg("muted", fmt(m.calls)), callsW) +
-            padLeft(t.fg("text", fmt(m.input)), inW) +
-            padLeft(t.fg("text", fmt(m.output)), outW) +
-            padLeft(t.fg("muted", fmt(m.cacheRead)), crW) +
-            padLeft(t.fg("accent", formatPercent(m.cacheHitRate)), hitW) +
-            (showCost ? padLeft(t.fg("success", formatCost(m.cost)), costW) : "") +
-            "  " +
-            bar +
-            t.fg("dim", pct),
-        );
-      }
+      columns.push(
+        {
+          id: "model",
+          label: "Model",
+          width: nameW,
+          align: "left",
+          sortValue: (m) => m.displayName,
+          renderCell: (m) => t.fg("text", m.displayName),
+        },
+        {
+          id: "calls",
+          label: "Calls",
+          width: 7,
+          align: "right",
+          sortValue: (m) => m.calls,
+          renderCell: (m) => t.fg("muted", fmt(m.calls)),
+        },
+        {
+          id: "input",
+          label: "Input",
+          width: 8,
+          align: "right",
+          sortValue: (m) => m.input,
+          renderCell: (m) => t.fg("text", fmt(m.input)),
+        },
+        {
+          id: "output",
+          label: "Output",
+          width: 8,
+          align: "right",
+          sortValue: (m) => m.output,
+          renderCell: (m) => t.fg("text", fmt(m.output)),
+        },
+        {
+          id: "cacheRead",
+          label: "CacheR",
+          width: 8,
+          align: "right",
+          sortValue: (m) => m.cacheRead,
+          renderCell: (m) => t.fg("muted", fmt(m.cacheRead)),
+        },
+        {
+          id: "cacheHitRate",
+          label: "Hit%",
+          width: 6,
+          align: "right",
+          sortValue: (m) => m.cacheHitRate,
+          renderCell: (m) => t.fg("accent", formatPercent(m.cacheHitRate)),
+        },
+      );
+      if (showCost) columns.push(costCol(8));
+      columns.push({
+        id: "tokenShare",
+        label: "Share",
+        width: 14,
+        align: "left",
+        gapBefore: 2,
+        sortValue: (m) => m.totalTokens,
+        renderCell: (m) =>
+          renderBar(m.tokenShare, 7, t) + t.fg("dim", padLeft(formatPercent(m.tokenShare), 6)),
+      });
     } else if (medium) {
       const nameW = Math.max(18, innerWidth - 49);
-      const callsW = 7;
-      const tokW = 10;
-      const hitW = 7;
-      const costW = showCost ? 9 : 0;
-      const shareW = 13;
-
-      headerRow =
-        pad +
-        padRight(t.fg("muted", "Model"), nameW) +
-        padLeft(t.fg("muted", "Calls"), callsW) +
-        padLeft(t.fg("muted", "Tokens"), tokW) +
-        padLeft(t.fg("muted", "Hit%"), hitW) +
-        (showCost ? padLeft(t.fg("muted", "Cost"), costW) : "") +
-        "  " +
-        padRight(t.fg("muted", "Share"), shareW);
-
-      for (const m of stats.models) {
-        const bar = renderBar(m.tokenShare, 5, t);
-        const pct = padLeft(formatPercent(m.tokenShare), 6);
-        rowLines.push(
-          pad +
-            padRight(t.fg("text", m.displayName), nameW) +
-            padLeft(t.fg("muted", fmt(m.calls)), callsW) +
-            padLeft(t.fg("text", fmt(m.totalTokens)), tokW) +
-            padLeft(t.fg("accent", formatPercent(m.cacheHitRate)), hitW) +
-            (showCost ? padLeft(t.fg("success", formatCost(m.cost)), costW) : "") +
-            "  " +
-            bar +
-            t.fg("dim", pct),
-        );
-      }
+      columns.push(
+        {
+          id: "model",
+          label: "Model",
+          width: nameW,
+          align: "left",
+          sortValue: (m) => m.displayName,
+          renderCell: (m) => t.fg("text", m.displayName),
+        },
+        {
+          id: "calls",
+          label: "Calls",
+          width: 7,
+          align: "right",
+          sortValue: (m) => m.calls,
+          renderCell: (m) => t.fg("muted", fmt(m.calls)),
+        },
+        {
+          id: "totalTokens",
+          label: "Tokens",
+          width: 10,
+          align: "right",
+          sortValue: (m) => m.totalTokens,
+          renderCell: (m) => t.fg("text", fmt(m.totalTokens)),
+        },
+        {
+          id: "cacheHitRate",
+          label: "Hit%",
+          width: 7,
+          align: "right",
+          sortValue: (m) => m.cacheHitRate,
+          renderCell: (m) => t.fg("accent", formatPercent(m.cacheHitRate)),
+        },
+      );
+      if (showCost) columns.push(costCol(9));
+      columns.push({
+        id: "tokenShare",
+        label: "Share",
+        width: 13,
+        align: "left",
+        gapBefore: 2,
+        sortValue: (m) => m.totalTokens,
+        renderCell: (m) =>
+          renderBar(m.tokenShare, 5, t) + t.fg("dim", padLeft(formatPercent(m.tokenShare), 6)),
+      });
     } else {
       const nameW = Math.max(14, innerWidth - 28);
-      headerRow =
-        pad +
-        padRight(t.fg("muted", "Model"), nameW) +
-        padLeft(t.fg("muted", "Calls"), 7) +
-        padLeft(t.fg("muted", "Tokens"), 9) +
-        (showCost ? padLeft(t.fg("muted", "Cost"), 9) : "");
+      columns.push(
+        {
+          id: "model",
+          label: "Model",
+          width: nameW,
+          align: "left",
+          sortValue: (m) => m.displayName,
+          renderCell: (m) => t.fg("text", m.displayName),
+        },
+        {
+          id: "calls",
+          label: "Calls",
+          width: 7,
+          align: "right",
+          sortValue: (m) => m.calls,
+          renderCell: (m) => t.fg("muted", fmt(m.calls)),
+        },
+        {
+          id: "totalTokens",
+          label: "Tokens",
+          width: 9,
+          align: "right",
+          sortValue: (m) => m.totalTokens,
+          renderCell: (m) => t.fg("text", fmt(m.totalTokens)),
+        },
+      );
+      if (showCost) columns.push(costCol(9));
+    }
 
-      for (const m of stats.models) {
-        rowLines.push(
-          pad +
-            padRight(t.fg("text", m.displayName), nameW) +
-            padLeft(t.fg("muted", fmt(m.calls)), 7) +
-            padLeft(t.fg("text", fmt(m.totalTokens)), 9) +
-            (showCost ? padLeft(t.fg("success", formatCost(m.cost)), 9) : ""),
-        );
+    const sort = this.columnSorts.models;
+    const { line: headerRow, spans } = renderTableHeader(columns, sort, t, pad);
+    this.registerHeaderHitboxes(spans, bodyStartY + 1, innerWidth);
+
+    const activeCol = sort ? columns.find((c) => c.id === sort.columnId) : undefined;
+    const sortDesc = activeCol
+      ? `${activeCol.label} ${sort!.direction === "asc" ? "▲" : "▼"}`
+      : `${this.modelSortBy} (o)`;
+    const clickHint = this.mouseEnabled && innerWidth >= 68 ? " · click headers" : "";
+    const summaryHeader =
+      `${pad}${t.fg("muted", `${stats.models.length} model(s)`)}  ` +
+      t.fg("dim", `sort: ${sortDesc}${clickHint}`);
+
+    const sortedModels = sortTableRows(stats.models, columns, sort);
+    const rowLines: string[] = [];
+    for (const m of sortedModels) {
+      rowLines.push(renderTableRow(m, columns, pad));
+      if (!wide && !medium) {
         rowLines.push(
           `   ${t.fg("dim", `in ${fmt(m.input)} · out ${fmt(m.output)} · cr ${fmt(m.cacheRead)} · hit ${formatPercent(m.cacheHitRate)}`)}`,
         );
@@ -616,19 +808,7 @@ export class StatsDialog {
       `cache hit ${formatPercent(stats.totals.cacheHitRate)}` +
       (showCost ? ` · ${t.fg("success", formatCost(stats.totals.cost))}` : "");
 
-    const fixedLines = 4; // summary + header + separator + total
-    const listBudget = Math.max(1, bodyBudget - fixedLines);
-    const maxScroll = Math.max(0, rowLines.length - listBudget);
-    this.scrollOffset = Math.min(this.scrollOffset, maxScroll);
-    const visibleRows = rowLines.slice(
-      this.scrollOffset,
-      this.scrollOffset + listBudget,
-    );
-
-    const scrollTag =
-      rowLines.length > listBudget
-        ? `  ${t.fg("dim", `[${this.scrollOffset + 1}-${Math.min(rowLines.length, this.scrollOffset + listBudget)}/${rowLines.length}]`)}`
-        : "";
+    const { visibleRows, scrollTag } = this.sliceVisibleRows(rowLines, bodyBudget, 4);
 
     return [
       summaryHeader + scrollTag,
@@ -643,6 +823,7 @@ export class StatsDialog {
     stats: AggregatedStats,
     innerWidth: number,
     bodyBudget: number,
+    bodyStartY: number,
   ): string[] {
     const t = this.theme;
     const fmt = (n: number) => formatNumber(n, this.numberFormat);
@@ -663,77 +844,123 @@ export class StatsDialog {
       `${t.fg(stats.totals.toolErrors > 0 ? "warning" : "muted", `${fmt(stats.totals.toolErrors)} err (${formatPercent(overallErrRate)})`)}`;
 
     const wide = innerWidth >= 82;
-    let headerRow: string;
-    const rowLines: string[] = [];
+    const errColor = (tool: ToolStatRow) => (tool.errors > 0 ? "warning" : "dim");
+    const columns: TableColumn<ToolStatRow>[] = [];
 
     if (wide) {
       const sourceW = Math.min(24, Math.max(14, Math.floor(innerWidth * 0.24)));
-      const fixedW = 7 + 7 + 7 + 14 + sourceW + 2;
+      const fixedW = 7 + 8 + 7 + 14 + sourceW + 2;
       const nameW = Math.max(14, innerWidth - fixedW);
-
-      headerRow =
-        pad +
-        padRight(t.fg("muted", "Tool"), nameW) +
-        padRight(t.fg("muted", "Source"), sourceW) +
-        padLeft(t.fg("muted", "Calls"), 7) +
-        padLeft(t.fg("muted", "Errors"), 7) +
-        padLeft(t.fg("muted", "Err%"), 7) +
-        "  " +
-        padRight(t.fg("muted", "Share"), 12);
-
-      for (const tool of stats.tools) {
-        const bar = renderBar(tool.share, 6, t);
-        const pct = padLeft(formatPercent(tool.share), 6);
-        const errColor = tool.errors > 0 ? "warning" : "dim";
-        const srcColor = tool.source === "built-in" ? "muted" : tool.source === "—" ? "dim" : "accent";
-        rowLines.push(
-          pad +
-            padRight(t.fg("text", tool.toolName), nameW) +
-            padRight(t.fg(srcColor, tool.source), sourceW) +
-            padLeft(t.fg("text", fmt(tool.calls)), 7) +
-            padLeft(t.fg(errColor, fmt(tool.errors)), 7) +
-            padLeft(t.fg(errColor, formatPercent(tool.errorRate)), 7) +
-            "  " +
-            bar +
-            t.fg("dim", pct),
-        );
-      }
+      columns.push(
+        {
+          id: "toolName",
+          label: "Tool",
+          width: nameW,
+          align: "left",
+          sortValue: (tool) => tool.toolName,
+          renderCell: (tool) => t.fg("text", tool.toolName),
+        },
+        {
+          id: "source",
+          label: "Source",
+          width: sourceW,
+          align: "left",
+          sortValue: (tool) => tool.source,
+          renderCell: (tool) => {
+            const srcColor =
+              tool.source === "built-in" ? "muted" : tool.source === "—" ? "dim" : "accent";
+            return t.fg(srcColor, tool.source);
+          },
+        },
+        {
+          id: "calls",
+          label: "Calls",
+          width: 7,
+          align: "right",
+          sortValue: (tool) => tool.calls,
+          renderCell: (tool) => t.fg("text", fmt(tool.calls)),
+        },
+        {
+          id: "errors",
+          label: "Errors",
+          width: 8,
+          align: "right",
+          sortValue: (tool) => tool.errors,
+          renderCell: (tool) => t.fg(errColor(tool), fmt(tool.errors)),
+        },
+        {
+          id: "errorRate",
+          label: "Err%",
+          width: 7,
+          align: "right",
+          sortValue: (tool) => tool.errorRate,
+          renderCell: (tool) => t.fg(errColor(tool), formatPercent(tool.errorRate)),
+        },
+        {
+          id: "share",
+          label: "Share",
+          width: 12,
+          align: "left",
+          gapBefore: 2,
+          sortValue: (tool) => tool.share,
+          renderCell: (tool) =>
+            renderBar(tool.share, 6, t) + t.fg("dim", padLeft(formatPercent(tool.share), 6)),
+        },
+      );
     } else {
       const nameW = Math.max(12, innerWidth - 25);
-      headerRow =
-        pad +
-        padRight(t.fg("muted", "Tool"), nameW) +
-        padLeft(t.fg("muted", "Calls"), 7) +
-        padLeft(t.fg("muted", "Err"), 6) +
-        padLeft(t.fg("muted", "Err%"), 7);
+      columns.push(
+        {
+          id: "toolName",
+          label: "Tool",
+          width: nameW,
+          align: "left",
+          sortValue: (tool) => tool.toolName,
+          renderCell: (tool) => t.fg("text", tool.toolName),
+        },
+        {
+          id: "calls",
+          label: "Calls",
+          width: 7,
+          align: "right",
+          sortValue: (tool) => tool.calls,
+          renderCell: (tool) => t.fg("text", fmt(tool.calls)),
+        },
+        {
+          id: "errors",
+          label: "Err",
+          width: 6,
+          align: "right",
+          sortValue: (tool) => tool.errors,
+          renderCell: (tool) => t.fg(errColor(tool), fmt(tool.errors)),
+        },
+        {
+          id: "errorRate",
+          label: "Err%",
+          width: 7,
+          align: "right",
+          sortValue: (tool) => tool.errorRate,
+          renderCell: (tool) => t.fg(errColor(tool), formatPercent(tool.errorRate)),
+        },
+      );
+    }
 
-      for (const tool of stats.tools) {
-        const errColor = tool.errors > 0 ? "warning" : "dim";
+    const sort = this.columnSorts.tools;
+    const { line: headerRow, spans } = renderTableHeader(columns, sort, t, pad);
+    this.registerHeaderHitboxes(spans, bodyStartY + 1, innerWidth);
+
+    const sortedTools = sortTableRows(stats.tools, columns, sort);
+    const rowLines: string[] = [];
+    for (const tool of sortedTools) {
+      rowLines.push(renderTableRow(tool, columns, pad));
+      if (!wide) {
         rowLines.push(
-          pad +
-            padRight(t.fg("text", tool.toolName), nameW) +
-            padLeft(t.fg("text", fmt(tool.calls)), 7) +
-            padLeft(t.fg(errColor, fmt(tool.errors)), 6) +
-            padLeft(t.fg(errColor, formatPercent(tool.errorRate)), 7),
+          `   ${t.fg("dim", `source: ${tool.source} · share ${formatPercent(tool.share)}`)}`,
         );
-        rowLines.push(`   ${t.fg("dim", `source: ${tool.source} · share ${formatPercent(tool.share)}`)}`);
       }
     }
 
-    const fixedLines = 3;
-    const listBudget = Math.max(1, bodyBudget - fixedLines);
-    const maxScroll = Math.max(0, rowLines.length - listBudget);
-    this.scrollOffset = Math.min(this.scrollOffset, maxScroll);
-    const visibleRows = rowLines.slice(
-      this.scrollOffset,
-      this.scrollOffset + listBudget,
-    );
-
-    const scrollTag =
-      rowLines.length > listBudget
-        ? `  ${t.fg("dim", `[${this.scrollOffset + 1}-${Math.min(rowLines.length, this.scrollOffset + listBudget)}/${rowLines.length}]`)}`
-        : "";
-
+    const { visibleRows, scrollTag } = this.sliceVisibleRows(rowLines, bodyBudget, 3);
     return [summaryHeader + scrollTag, headerRow, ...visibleRows];
   }
 
@@ -741,6 +968,7 @@ export class StatsDialog {
     stats: AggregatedStats,
     innerWidth: number,
     bodyBudget: number,
+    bodyStartY: number,
   ): string[] {
     const t = this.theme;
     const fmt = (n: number) => formatNumber(n, this.numberFormat);
@@ -774,8 +1002,9 @@ export class StatsDialog {
     }
 
     const wide = innerWidth >= 86;
-    let headerRow: string;
-    const rowLines: string[] = [];
+    const projLabel = (row: SessionSummaryRow) =>
+      formatProjectLabel(row.cwd) + (row.isSubagent ? " [sub]" : "");
+    const columns: TableColumn<SessionSummaryRow>[] = [];
 
     if (wide) {
       const whenW = 14;
@@ -786,68 +1015,113 @@ export class StatsDialog {
       const costW = showCost ? 8 : 0;
       const projW = Math.max(14, innerWidth - (whenW + durW + callsW + toolsW + tokW + costW + 3));
 
-      headerRow =
-        pad +
-        padRight(t.fg("muted", "Recent"), whenW) +
-        padRight(t.fg("muted", "Project"), projW) +
-        padLeft(t.fg("muted", "Active"), durW) +
-        padLeft(t.fg("muted", "Calls"), callsW) +
-        padLeft(t.fg("muted", "Tools"), toolsW) +
-        padLeft(t.fg("muted", "Tokens"), tokW) +
-        (showCost ? padLeft(t.fg("muted", "Cost"), costW) : "");
-
-      for (const row of s.recentSessions) {
-        const proj =
-          formatProjectLabel(row.cwd) + (row.isSubagent ? " [sub]" : "");
-        rowLines.push(
-          pad +
-            padRight(t.fg("muted", formatShortDate(row.endedAt, stats.generatedAt)), whenW) +
-            padRight(t.fg(row.isSubagent ? "dim" : "text", proj), projW) +
-            padLeft(t.fg("text", formatDuration(row.activeDurationMs)), durW) +
-            padLeft(t.fg("muted", fmt(row.modelCalls)), callsW) +
-            padLeft(t.fg("muted", fmt(row.toolCalls)), toolsW) +
-            padLeft(t.fg("accent", fmt(row.totalTokens)), tokW) +
-            (showCost ? padLeft(t.fg("success", formatCost(row.cost)), costW) : ""),
-        );
+      columns.push(
+        {
+          id: "endedAt",
+          label: "Recent",
+          width: whenW,
+          align: "left",
+          sortValue: (row) => row.endedAt,
+          renderCell: (row) => t.fg("muted", formatShortDate(row.endedAt, stats.generatedAt)),
+        },
+        {
+          id: "project",
+          label: "Project",
+          width: projW,
+          align: "left",
+          sortValue: projLabel,
+          renderCell: (row) => t.fg(row.isSubagent ? "dim" : "text", projLabel(row)),
+        },
+        {
+          id: "activeDurationMs",
+          label: "Active",
+          width: durW,
+          align: "right",
+          sortValue: (row) => row.activeDurationMs,
+          renderCell: (row) => t.fg("text", formatDuration(row.activeDurationMs)),
+        },
+        {
+          id: "modelCalls",
+          label: "Calls",
+          width: callsW,
+          align: "right",
+          sortValue: (row) => row.modelCalls,
+          renderCell: (row) => t.fg("muted", fmt(row.modelCalls)),
+        },
+        {
+          id: "toolCalls",
+          label: "Tools",
+          width: toolsW,
+          align: "right",
+          sortValue: (row) => row.toolCalls,
+          renderCell: (row) => t.fg("muted", fmt(row.toolCalls)),
+        },
+        {
+          id: "totalTokens",
+          label: "Tokens",
+          width: tokW,
+          align: "right",
+          sortValue: (row) => row.totalTokens,
+          renderCell: (row) => t.fg("accent", fmt(row.totalTokens)),
+        },
+      );
+      if (showCost) {
+        columns.push({
+          id: "cost",
+          label: "Cost",
+          width: costW,
+          align: "right",
+          sortValue: (row) => row.cost,
+          renderCell: (row) => t.fg("success", formatCost(row.cost)),
+        });
       }
     } else {
       const whenW = 13;
       const projW = Math.max(12, innerWidth - whenW - 12);
-      headerRow =
-        pad +
-        padRight(t.fg("muted", "Recent"), whenW) +
-        padRight(t.fg("muted", "Project"), projW) +
-        padLeft(t.fg("muted", "Tokens"), 9);
+      columns.push(
+        {
+          id: "endedAt",
+          label: "Recent",
+          width: whenW,
+          align: "left",
+          sortValue: (row) => row.endedAt,
+          renderCell: (row) => t.fg("muted", formatShortDate(row.endedAt, stats.generatedAt)),
+        },
+        {
+          id: "project",
+          label: "Project",
+          width: projW,
+          align: "left",
+          sortValue: projLabel,
+          renderCell: (row) => t.fg(row.isSubagent ? "dim" : "text", projLabel(row)),
+        },
+        {
+          id: "totalTokens",
+          label: "Tokens",
+          width: 9,
+          align: "right",
+          sortValue: (row) => row.totalTokens,
+          renderCell: (row) => t.fg("accent", fmt(row.totalTokens)),
+        },
+      );
+    }
 
-      for (const row of s.recentSessions) {
-        const proj =
-          formatProjectLabel(row.cwd) + (row.isSubagent ? " [sub]" : "");
-        rowLines.push(
-          pad +
-            padRight(t.fg("muted", formatShortDate(row.endedAt, stats.generatedAt)), whenW) +
-            padRight(t.fg(row.isSubagent ? "dim" : "text", proj), projW) +
-            padLeft(t.fg("accent", fmt(row.totalTokens)), 9),
-        );
+    const sort = this.columnSorts.sessions;
+    const { line: headerRow, spans } = renderTableHeader(columns, sort, t, pad);
+    this.registerHeaderHitboxes(spans, bodyStartY + 3, innerWidth);
+
+    const sortedSessions = sortTableRows(s.recentSessions, columns, sort);
+    const rowLines: string[] = [];
+    for (const row of sortedSessions) {
+      rowLines.push(renderTableRow(row, columns, pad));
+      if (!wide) {
         rowLines.push(
           `   ${t.fg("dim", `${formatDuration(row.activeDurationMs)} · ${fmt(row.modelCalls)} calls · ${fmt(row.toolCalls)} tools` + (showCost ? ` · ${formatCost(row.cost)}` : ""))}`,
         );
       }
     }
 
-    const fixedLines = 4; // 2 summary + blank + header
-    const listBudget = Math.max(1, bodyBudget - fixedLines);
-    const maxScroll = Math.max(0, rowLines.length - listBudget);
-    this.scrollOffset = Math.min(this.scrollOffset, maxScroll);
-    const visibleRows = rowLines.slice(
-      this.scrollOffset,
-      this.scrollOffset + listBudget,
-    );
-
-    const scrollTag =
-      rowLines.length > listBudget
-        ? ` ${t.fg("dim", `[${this.scrollOffset + 1}-${Math.min(rowLines.length, this.scrollOffset + listBudget)}/${rowLines.length}]`)}`
-        : "";
-
+    const { visibleRows, scrollTag } = this.sliceVisibleRows(rowLines, bodyBudget, 4, " ");
     return [summaryLine1 + scrollTag, summaryLine2, "", headerRow, ...visibleRows];
   }
 
@@ -883,16 +1157,19 @@ export class StatsDialog {
     const footerLines = this.renderFooter(innerWidth);
     const chromeRows = 2 + headerLines.length + footerLines.length; // top+bottom border + header + footer
     const bodyBudget = Math.max(4, maxRows - chromeRows);
+    const bodyStartY = 1 + headerLines.length;
+
+    this.columnHitboxes = [];
 
     let bodyLines: string[];
     if (this.activeTab === "overview") {
       bodyLines = this.renderOverviewBody(stats, innerWidth, bodyBudget);
     } else if (this.activeTab === "models") {
-      bodyLines = this.renderModelsBody(stats, innerWidth, bodyBudget);
+      bodyLines = this.renderModelsBody(stats, innerWidth, bodyBudget, bodyStartY);
     } else if (this.activeTab === "tools") {
-      bodyLines = this.renderToolsBody(stats, innerWidth, bodyBudget);
+      bodyLines = this.renderToolsBody(stats, innerWidth, bodyBudget, bodyStartY);
     } else {
-      bodyLines = this.renderSessionsBody(stats, innerWidth, bodyBudget);
+      bodyLines = this.renderSessionsBody(stats, innerWidth, bodyBudget, bodyStartY);
     }
 
     const clippedBody = bodyLines.slice(0, bodyBudget);

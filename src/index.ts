@@ -229,6 +229,8 @@ async function handleStatsCommand(
             initialTimeFrame: viewState.timeFrame ?? settings.defaultTimeFrame,
             initialNumberFormat: viewState.numberFormat ?? settings.numberFormat,
             initialModelSortBy: viewState.modelSortBy ?? settings.modelSortBy,
+            initialColumnSorts: viewState.columnSorts,
+            mouseEnabled: tui.mode === "fullscreen",
           },
           theme,
           {
@@ -277,6 +279,13 @@ async function handleStatsCommand(
       scanResult = await runScan(ctx, settings, false);
     }
 
+    const nextColumnSorts = latestState?.columnSorts
+      ? { ...latestState.columnSorts }
+      : undefined;
+    if (nextColumnSorts && prevSettings.modelSortBy !== settings.modelSortBy) {
+      delete nextColumnSorts.models;
+    }
+
     viewState = {
       activeTab: latestState?.activeTab,
       timeFrame: latestState?.timeFrame,
@@ -288,6 +297,7 @@ async function handleStatsCommand(
         prevSettings.modelSortBy !== settings.modelSortBy
           ? settings.modelSortBy
           : latestState?.modelSortBy,
+      columnSorts: nextColumnSorts,
     };
   }
 }
