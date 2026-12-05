@@ -1,0 +1,79 @@
+# pi-statistics
+
+[![npm version](https://img.shields.io/npm/v/pi-statistics?style=flat-square)](https://www.npmjs.com/package/pi-statistics)
+[![npm downloads](https://img.shields.io/npm/dm/pi-statistics?style=flat-square)](https://www.npmjs.com/package/pi-statistics)
+
+A [pi](https://github.com/badlogic/pi-mono) extension that opens a floating TUI usage statistics dashboard via `/stats` — tracking models, tools, sessions, and timeframes from your local Pi session history without cluttering the status bar.
+
+## Install
+
+```bash
+pi install npm:pi-statistics
+```
+
+Try it once without installing:
+
+```bash
+pi -e npm:pi-statistics
+```
+
+## Usage
+
+```text
+/stats                      open the floating dashboard
+/stats settings             open the settings dialog
+/stats 24h | 7d | 30d | 90d | all
+/stats overview | models | tools | sessions
+/stats rescan               rebuild the session index cache
+```
+
+You can combine a timeframe and tab, e.g. `/stats models 7d`.
+
+## What's inside
+
+- **Overview** — compares current session, selected timeframe, and all-time usage (calls, input/output/reasoning, cache read/write, cache hit rate, tool calls, cost) plus streaks and an activity heatmap.
+- **Models** — ranks models by tokens, recorded cost, or calls with cache-hit rates and share bars.
+- **Tools** — ranks tool calls with error counts, error rates, and live extension/package source attribution.
+- **Sessions** — shows session counts (including subagents), active duration, averages, streaks, and recent sessions.
+
+## Shortcuts
+
+| Key | Action |
+| --- | --- |
+| `Tab` / `←` `→` / `1`–`4` | Switch tabs |
+| `t` / `r` / `[` `]` | Cycle timeframe (`24h`, `7d`, `30d`, `90d`, `all`) |
+| `↑` `↓` / `j` `k` / `PgUp` `PgDn` | Scroll lists |
+| `e` | Toggle compact (`1.4M`) vs exact (`1,420,105`) numbers |
+| `o` | Cycle model sort (`tokens` → `cost` → `calls`) |
+| `u` | Force full rescan & rebuild index cache |
+| `s` | Open `/stats settings` |
+| `Esc` / `q` | Close dialog |
+
+## Settings
+
+Run `/stats settings` (or press `s` inside `/stats`) to configure:
+
+- **Display**: default timeframe, default tab, number format (`compact` / `exact`), model sort order, show cost, show activity heatmap.
+- **Data & Scanning**: include subagent sessions, include extension sidecars, active-duration idle gap cap, extra session directories.
+
+Settings are saved via [`pi-extension-settings-tui`](https://github.com/championswimmer/pi-extension-settings-tui) to `~/.pi/agent/pi-statistics.json` (Global) or `<cwd>/.pi/pi-statistics.json` (Project).
+
+## Privacy & cache
+
+Everything runs locally from your Pi session files and optional `<agentDir>/<extension>/usage.jsonl` sidecars — no network requests are made. A disposable metadata-only index (never storing prompts, responses, or tool payloads) is cached with mode `0600` at `~/.pi/agent/pi-statistics/cache.json`.
+
+## License
+
+[MIT](./LICENSE)
+
+## Check out my other Pi extensions
+
+- [![pi-background-monitor](https://img.shields.io/badge/🖥️_pi--background--monitor-lightgrey?style=flat-square)](https://github.com/championswimmer/pi-background-monitor) — Dedicated tmux background job monitoring.
+- [![pi-cache-graph](https://img.shields.io/badge/📊_pi--cache--graph-orange?style=flat-square)](https://github.com/championswimmer/pi-cache-graph) — Real-time prompt cache hit rates and token metrics.
+- [![pi-checklist](https://img.shields.io/badge/✅_pi--checklist-teal?style=flat-square)](https://github.com/championswimmer/pi-checklist) — Session task checklist with dependencies and a TUI renderer.
+- [![pi-context-decisions](https://img.shields.io/badge/🧠_pi--context--decisions-indigo?style=flat-square)](https://github.com/championswimmer/pi-context-decisions) — Selects relevant skills and optionally filters tools for each task.
+- [![pi-context-prune](https://img.shields.io/badge/✂️_pi--context--prune-green?style=flat-square)](https://github.com/championswimmer/pi-context-prune) — Prunes verbose tool outputs from context while preserving history.
+- [![pi-context-usage](https://img.shields.io/badge/🪟_pi--context--usage-purple?style=flat-square)](https://github.com/championswimmer/pi-context-usage) — Dot-grid visualization of context window token usage.
+- [![pi-faster](https://img.shields.io/badge/🚀_pi--faster-red?style=flat-square)](https://github.com/championswimmer/pi-faster) — Toggle provider fast mode (priority tier) with `/fast`.
+- [![pi-gauge](https://img.shields.io/badge/⚡_pi--gauge-yellow?style=flat-square)](https://github.com/championswimmer/pi-gauge) — Live tokens/sec and TTFT in the status bar.
+- [![pi-subagent-manager](https://img.shields.io/badge/🤖_pi--subagent--manager-blue?style=flat-square)](https://github.com/championswimmer/pi-subagent-manager) — Delegate work to parallel subagents and monitor their progress.
