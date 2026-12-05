@@ -352,6 +352,47 @@ test("StatsDialog handles tab cycling, timeframe cycling, formatting, sorting, s
 
   dialog.handleInput("\t");
   assert.equal(dialog.getState().activeTab, "models");
+  assert.equal(dialog.getState().timeFrame, "30d");
+
+  dialog.handleInput("\t");
+  assert.equal(dialog.getState().activeTab, "tools");
+  dialog.handleInput("\t");
+  assert.equal(dialog.getState().activeTab, "sessions");
+  dialog.handleInput("\t");
+  assert.equal(dialog.getState().activeTab, "overview");
+
+  // Shift+Tab cycles backward and wraps overview -> sessions
+  dialog.handleInput("\x1b[Z");
+  assert.equal(dialog.getState().activeTab, "sessions");
+  assert.equal(dialog.getState().timeFrame, "30d");
+  dialog.handleInput("\x1b[Z");
+  assert.equal(dialog.getState().activeTab, "tools");
+  dialog.handleInput("1");
+  assert.equal(dialog.getState().activeTab, "overview");
+
+  // Right/Left arrows cycle timeframes and wrap without changing activeTab
+  dialog.handleInput("\x1b[C"); // right: 30d -> 90d
+  assert.equal(dialog.getState().timeFrame, "90d");
+  assert.equal(dialog.getState().activeTab, "overview");
+  dialog.handleInput("\x1b[C"); // right: 90d -> all
+  assert.equal(dialog.getState().timeFrame, "all");
+  dialog.handleInput("\x1b[C"); // right: wrap all -> 24h
+  assert.equal(dialog.getState().timeFrame, "24h");
+  dialog.handleInput("\x1b[D"); // left: wrap 24h -> all
+  assert.equal(dialog.getState().timeFrame, "all");
+  dialog.handleInput("\x1b[D"); // left: all -> 90d
+  assert.equal(dialog.getState().timeFrame, "90d");
+  dialog.handleInput("\x1b[D"); // left: 90d -> 30d
+  assert.equal(dialog.getState().timeFrame, "30d");
+  assert.equal(dialog.getState().activeTab, "overview");
+
+  dialog.handleInput("l");
+  assert.equal(dialog.getState().activeTab, "models");
+  dialog.handleInput("h");
+  assert.equal(dialog.getState().activeTab, "overview");
+
+  dialog.handleInput("\t");
+  assert.equal(dialog.getState().activeTab, "models");
 
   dialog.handleInput("o");
   assert.equal(dialog.getState().modelSortBy, "cost");
@@ -359,6 +400,11 @@ test("StatsDialog handles tab cycling, timeframe cycling, formatting, sorting, s
   dialog.handleInput("t");
   assert.equal(dialog.getState().timeFrame, "90d");
 
+  dialog.handleInput("[");
+  assert.equal(dialog.getState().timeFrame, "30d");
+
+  dialog.handleInput("]");
+  assert.equal(dialog.getState().timeFrame, "90d");
   dialog.handleInput("[");
   assert.equal(dialog.getState().timeFrame, "30d");
 

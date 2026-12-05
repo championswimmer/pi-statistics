@@ -276,12 +276,12 @@ export class StatsDialog implements Component {
       return;
     }
 
-    if (matchesKey(data, "tab") || matchesKey(data, "right") || data === "l") {
+    if (matchesKey(data, "tab") || data === "l") {
       this.cycleTab(1);
       return;
     }
 
-    if (matchesKey(data, "shift+tab") || matchesKey(data, "left") || data === "h") {
+    if (matchesKey(data, "shift+tab") || data === "h") {
       this.cycleTab(-1);
       return;
     }
@@ -291,11 +291,18 @@ export class StatsDialog implements Component {
     if (data === "3") return this.setTab("tools");
     if (data === "4") return this.setTab("sessions");
 
-    if (data === "t" || data === "T" || data === "r" || data === "R" || data === "]") {
+    if (
+      matchesKey(data, "right") ||
+      data === "t" ||
+      data === "T" ||
+      data === "r" ||
+      data === "R" ||
+      data === "]"
+    ) {
       this.cycleTimeFrame(1);
       return;
     }
-    if (data === "[") {
+    if (matchesKey(data, "left") || data === "[") {
       this.cycleTimeFrame(-1);
       return;
     }
@@ -1132,9 +1139,9 @@ export class StatsDialog implements Component {
       : innerWidth >= 82
         ? t.fg(
             "dim",
-            " Tab/1-4 views · t range · ↑/↓ scroll · e exact · o sort · u rescan · s settings · Esc close",
+            " Tab/1-4 views · ←/→ range · ↑/↓ scroll · e exact · o sort · u rescan · s settings · Esc close",
           )
-        : t.fg("dim", " Tab/1-4 · t range · ↑/↓ · e exact · u rescan · s settings · Esc");
+        : t.fg("dim", " Tab/1-4 · ←/→ range · ↑/↓ · e exact · u rescan · s settings · Esc");
 
     return [t.fg("border", "─".repeat(innerWidth)), truncateToWidth(hint, innerWidth, "…", false)];
   }
