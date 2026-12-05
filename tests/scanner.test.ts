@@ -10,6 +10,7 @@ import {
   parseInMemoryEntries,
   parseSessionContent,
   scanSidecars,
+  splitProviderModel,
 } from "../src/scanner.ts";
 
 test("parseSessionContent parses assistant, toolResult, compaction, branch_summary, and usage entries", () => {
@@ -257,4 +258,280 @@ test("discoverSessionRoots combines agentDir, env vars, currentSessionDir, and e
     path.resolve("/tmp/extra-one"),
     path.resolve("/tmp/extra-two"),
   ]);
+});
+
+test("splitProviderModel splits on first slash only", () => {
+  assert.deepEqual(splitProviderModel("openrouter/typesafe/jev-1.14"), {
+    provider: "openrouter",
+    model: "typesafe/jev-1.14",
+  });
+  assert.deepEqual(splitProviderModel("cloudflare-workers-ai/@cf/cloudflare/clef"), {
+    provider: "cloudflare-workers-ai",
+    model: "@cf/cloudflare/clef",
+  });
+  assert.deepEqual(splitProviderModel("jev-1.14"), {
+    provider: "unknown",
+    model: "jev-1.14",
+  });
+  assert.equal(splitProviderModel("   "), null);
+  assert.equal(splitProviderModel(undefined), null);
+});
+
+test("parseSessionContent attributes single-model codemode models.classify calls (1 and multiple)", () => {
+  const lines = [
+    JSON.stringify({ type: "session", id: "sess-cm-1", timestamp: "2026-12-05T10:00:00.000Z" }),
+    JSON.stringify({
+      type: "message",
+      id: "tr-single",
+      timestamp: "2026-12-05T10:00:05.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "tc-cm-1",
+        toolName: "codemode",
+        usage: { input: 120, output: 15, cacheRead: 0, cacheWrite: 0, cost: 0.005 },
+        details: {
+          calls: [
+            {
+              id: "c1",
+              name: "models.classify",
+              args: "openrouter/typesafe/jev-1.14",
+              status: "ok",
+              cost: 0.002,
+            },
+          ],
+        },
+      },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: "tr-multi-same",
+      timestamp: "2026-12-05T10:00:10.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "tc-cm-2",
+        toolName: "codemode",
+        details: {
+          usage: { input: 200, output: 30, cacheRead: 50, cacheWrite: 0, cost: 0.006 },
+          calls: [
+            {
+              id: "c2a",
+              name: "models.classify",
+              args: "openrouter/typesafe/jev-1.14",
+              status: "ok",
+              cost: 0.002,
+            },
+            {
+              id: "c2b",
+              name: "models.classify",
+              args: "openrouter/typesafe/jev-1.14",
+              status: "ok",
+              cost: 0.002,
+            },
+            {
+              id: "c2-running",
+              name: "models.classify",
+              args: "openrouter/typesafe/jev-1.14",
+              status: "running",
+            },
+          ],
+        },
+      },
+    }),
+    // Zero-usage codemode classify call
+    JSON.stringify({
+      type: "message",
+      id: "tr-zero",
+      timestamp: "2026-12-05T10:00:15.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "tc-cm-3",
+        toolName: "codemode",
+        details: {
+          calls: [
+            {
+              id: "c3",
+              name: "models.classify",
+              args: "typesafe/jev-latest",
+              status: "ok",
+            },
+          ],
+        },
+      },
+    }),
+  ].join("\n");
+
+  const rec = parseSessionContent(lines, {
+    filePath: "/tmp/sess-cm-1.jsonl",
+    mtimeMs: 1000,
+    size: lines.length,
+  });
+
+  assert.ok(rec);
+  assert.equal(rec.modelCalls.length, 4);
+  assert.equal(
+    rec.modelCalls.some((c) => c.model === "Tools / summaries"),
+    false,
+  );
+
+  // Single call receives nested tokens and full targetTotalCost (0.005)
+  assert.equal(rec.modelCalls[0].provider, "openrouter");
+  assert.equal(rec.modelCalls[0].model, "typesafe/jev-1.14");
+  assert.equal(rec.modelCalls[0].kind, "decision");
+  assert.equal(rec.modelCalls[0].usage.input, 120);
+  assert.equal(rec.modelCalls[0].usage.cost, 0.005);
+
+  // Two calls to same model: primary gets nested tokens and remainder cost (0.006 - 0.002)
+  assert.equal(rec.modelCalls[1].usage.input, 200);
+  assert.ok(Math.abs(rec.modelCalls[1].usage.cost - 0.004) < 1e-12);
+  assert.equal(rec.modelCalls[2].usage.input, 0);
+  assert.equal(rec.modelCalls[2].usage.cost, 0.002);
+
+  // Zero-usage decision call is retained
+  assert.equal(rec.modelCalls[3].provider, "typesafe");
+  assert.equal(rec.modelCalls[3].model, "jev-latest");
+  assert.equal(rec.modelCalls[3].kind, "decision");
+  assert.equal(rec.modelCalls[3].usage.cost, 0);
+});
+
+test("parseSessionContent handles multi-model codemode and mixed classify + generateImages", () => {
+  const lines = [
+    JSON.stringify({ type: "session", id: "sess-cm-2", timestamp: "2026-12-05T10:00:00.000Z" }),
+    // Multi-model codemode
+    JSON.stringify({
+      type: "message",
+      id: "tr-multi-diff",
+      timestamp: "2026-12-05T10:00:05.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "tc-multi",
+        toolName: "codemode",
+        usage: { input: 300, output: 40, cacheRead: 0, cacheWrite: 0, cost: 0.01 },
+        details: {
+          calls: [
+            {
+              id: "m1",
+              name: "models.classify",
+              args: "typesafe/jev-1.14",
+              status: "ok",
+              cost: 0.002,
+            },
+            {
+              id: "m2",
+              name: "models.classify",
+              args: "openrouter/typesafe/jev-1.14",
+              status: "ok",
+              cost: 0.003,
+            },
+          ],
+        },
+      },
+    }),
+    // Mixed models.classify + models.generateImages
+    JSON.stringify({
+      type: "message",
+      id: "tr-mixed",
+      timestamp: "2026-12-05T10:00:10.000Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "tc-mixed",
+        toolName: "codemode",
+        usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, cost: 0.05 },
+        details: {
+          calls: [
+            {
+              id: "mc1",
+              name: "models.classify",
+              args: "typesafe/jev-1.14",
+              status: "ok",
+              cost: 0.002,
+            },
+            {
+              id: "gi1",
+              name: "models.generateImages",
+              args: "google/imagen-4",
+              status: "ok",
+              cost: 0.048,
+            },
+          ],
+        },
+      },
+    }),
+    // Zero-usage type: "usage" decision entry with model and no usage field
+    JSON.stringify({
+      type: "usage",
+      id: "u-zero",
+      timestamp: "2026-12-05T10:00:15.000Z",
+      kind: "decision",
+      provider: "typesafe",
+      model: "jev-1.14",
+    }),
+  ].join("\n");
+
+  const rec = parseSessionContent(lines, {
+    filePath: "/tmp/sess-cm-2.jsonl",
+    mtimeMs: 1000,
+    size: lines.length,
+  });
+
+  assert.ok(rec);
+  // Multi-model: 2 decision calls + 1 remainder (callCount: 0)
+  // Mixed: 1 decision call + 1 remainder (callCount: 1)
+  // Zero-usage entry: 1 decision call
+  assert.equal(rec.modelCalls.length, 6);
+
+  assert.equal(rec.modelCalls[0].kind, "decision");
+  assert.equal(rec.modelCalls[0].usage.input, 0);
+  assert.equal(rec.modelCalls[0].usage.cost, 0.002);
+
+  assert.equal(rec.modelCalls[1].kind, "decision");
+  assert.equal(rec.modelCalls[1].usage.cost, 0.003);
+
+  const multiRemainder = rec.modelCalls[2];
+  assert.equal(multiRemainder.model, "Tools / summaries");
+  assert.equal(multiRemainder.kind, "toolResult");
+  assert.equal(multiRemainder.callCount, 0);
+  assert.equal(multiRemainder.usage.input, 300);
+  assert.ok(Math.abs(multiRemainder.usage.cost - 0.005) < 1e-12);
+
+  assert.equal(rec.modelCalls[3].kind, "decision");
+  assert.equal(rec.modelCalls[3].usage.cost, 0.002);
+
+  const mixedRemainder = rec.modelCalls[4];
+  assert.equal(mixedRemainder.model, "Tools / summaries");
+  assert.equal(mixedRemainder.callCount, 1);
+  assert.ok(Math.abs(mixedRemainder.usage.cost - 0.048) < 1e-12);
+
+  assert.equal(rec.modelCalls[5].kind, "decision");
+  assert.equal(rec.modelCalls[5].model, "jev-1.14");
+  assert.equal(rec.modelCalls[5].usage.input, 0);
+  assert.equal(rec.modelCalls[5].usage.cost, 0);
+});
+
+test("scanSidecars reads decision sidecars without usage and preserves sessionId", async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "pi-stats-decision-sc-"));
+  try {
+    const extDir = path.join(tmpDir, "pi-statistics");
+    await mkdir(extDir, { recursive: true });
+    await writeFile(
+      path.join(extDir, "usage.jsonl"),
+      JSON.stringify({
+        v: 1,
+        id: "pi-decision:s1:1:1",
+        ts: 1_700_000_000_000,
+        source: "pi-statistics",
+        label: "decision",
+        provider: "typesafe",
+        model: "jev-1.14",
+        sessionId: "s1",
+      }),
+    );
+
+    const sidecars = await scanSidecars(tmpDir);
+    assert.equal(sidecars.length, 1);
+    assert.equal(sidecars[0].sessionId, "s1");
+    assert.equal(sidecars[0].usage.input, 0);
+    assert.equal(sidecars[0].usage.cost, 0);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -15,7 +15,7 @@ import {
 } from "./scanner.ts";
 import type { SessionRecord, SidecarCallRecord } from "./types.ts";
 
-export const CACHE_SCHEMA_VERSION = 1;
+export const CACHE_SCHEMA_VERSION = 2;
 const PARSE_CONCURRENCY = 16;
 
 interface CachePayload {

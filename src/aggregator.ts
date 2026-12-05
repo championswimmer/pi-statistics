@@ -4,6 +4,10 @@
  * Merges disk session records, live current-session entries, and extension
  * sidecars with global deduplication across forks and timeframe filtering.
  */
+import {
+  DECISION_SIDECAR_LABEL,
+  DECISION_SIDECAR_SOURCE,
+} from "./decision-tracker.ts";
 import { computeActiveDurationMs, normalizeToolName } from "./scanner.ts";
 import {
   TIME_FRAME_MS,
@@ -67,8 +71,9 @@ function emptyMutableTotals() {
 function addUsageToTotals(
   target: ReturnType<typeof emptyMutableTotals>,
   usage: TokenUsage,
+  callCount = 1,
 ): void {
-  target.calls++;
+  target.calls += callCount;
   target.input += usage.input;
   target.output += usage.output;
   target.cacheRead += usage.cacheRead;
@@ -167,6 +172,38 @@ function mergeSessions(
   return merged;
 }
 
+interface ExternalTelemetryRecord {
+  provider: string;
+  model: string;
+  usage: TokenUsage;
+  ts: number;
+  consumed: boolean;
+}
+
+function isObserverSidecar(sidecar: SidecarCallRecord): boolean {
+  return (
+    sidecar.source === DECISION_SIDECAR_SOURCE &&
+    sidecar.label === DECISION_SIDECAR_LABEL
+  );
+}
+
+function matchesExternalTelemetry(
+  ext: ExternalTelemetryRecord,
+  sidecar: SidecarCallRecord,
+): boolean {
+  return (
+    ext.provider === sidecar.provider &&
+    ext.model === sidecar.model &&
+    ext.usage.input === sidecar.usage.input &&
+    ext.usage.output === sidecar.usage.output &&
+    ext.usage.cacheRead === sidecar.usage.cacheRead &&
+    ext.usage.cacheWrite === sidecar.usage.cacheWrite &&
+    ext.usage.reasoning === sidecar.usage.reasoning &&
+    Math.abs(ext.usage.cost - sidecar.usage.cost) <= 1e-9 &&
+    Math.abs(ext.ts - sidecar.ts) <= 10_000
+  );
+}
+
 export interface AggregateStatsInput {
   sessions: readonly SessionRecord[];
   sidecars: readonly SidecarCallRecord[];
@@ -201,6 +238,7 @@ export function aggregateStats(input: AggregateStatsInput): AggregatedStats {
   const seenModelFingerprints = new Set<string>();
   const seenUsageRefIds = new Set<string>();
   const seenToolCallIds = new Set<string>();
+  const externalRecords: ExternalTelemetryRecord[] = [];
 
   interface MutableModelBucket {
     key: string;
@@ -244,6 +282,7 @@ export function aggregateStats(input: AggregateStatsInput): AggregatedStats {
     model: string,
     kind: string | undefined,
     usage: TokenUsage,
+    callCount = 1,
   ): void => {
     const key = `${provider}\0${model}\0${kind ?? ""}`;
     let bucket = modelMap.get(key);
@@ -264,7 +303,7 @@ export function aggregateStats(input: AggregateStatsInput): AggregatedStats {
       };
       modelMap.set(key, bucket);
     }
-    bucket.calls++;
+    bucket.calls += callCount;
     bucket.input += usage.input;
     bucket.output += usage.output;
     bucket.cacheRead += usage.cacheRead;
@@ -306,36 +345,54 @@ export function aggregateStats(input: AggregateStatsInput): AggregatedStats {
         seenUsageRefIds.add(call.usageRefId);
       }
 
+      const count = call.callCount ?? 1;
       const dedupKey = call.fingerprint;
       const isNew = !seenModelFingerprints.has(dedupKey);
       if (isNew) {
         seenModelFingerprints.add(dedupKey);
-        addUsageToTotals(allTimeTotals, call.usage);
+        addUsageToTotals(allTimeTotals, call.usage, count);
         if (call.ts > 0) {
           allTimeActiveDates.add(toLocalDateKey(call.ts));
         }
-        const displayName = formatModelDisplayName(call.provider, call.model, call.kind);
-        allTimeModelCalls.set(displayName, (allTimeModelCalls.get(displayName) ?? 0) + 1);
+        if (count > 0) {
+          const displayName = formatModelDisplayName(call.provider, call.model, call.kind);
+          allTimeModelCalls.set(displayName, (allTimeModelCalls.get(displayName) ?? 0) + count);
+        }
+        const isExternalSessionUsage =
+          Boolean(call.usageRefId) ||
+          (call.kind !== undefined &&
+            call.kind !== "compaction" &&
+            call.kind !== "branch_summary" &&
+            call.kind !== "toolResult");
+        if (isExternalSessionUsage) {
+          externalRecords.push({
+            provider: call.provider,
+            model: call.model,
+            usage: call.usage,
+            ts: call.ts,
+            consumed: false,
+          });
+        }
       }
 
       if (isCurrent) {
-        addUsageToTotals(currentTotals, call.usage);
+        addUsageToTotals(currentTotals, call.usage, count);
       }
 
       if (call.ts >= cutoffTs) {
         hasRangeActivity = true;
         if (isNew) {
-          addUsageToTotals(rangeTotals, call.usage);
-          addModelBucket(call.provider, call.model, call.kind, call.usage);
+          addUsageToTotals(rangeTotals, call.usage, count);
+          addModelBucket(call.provider, call.model, call.kind, call.usage, count);
           const tokens = computeTotalTokens(call.usage);
-          sessionRangeModelCalls++;
+          sessionRangeModelCalls += count;
           sessionRangeTokens += tokens;
           sessionRangeCost += call.usage.cost;
 
           if (call.ts > 0) {
             const day = getDailyBucket(toLocalDateKey(call.ts));
             day.tokens += tokens;
-            day.calls++;
+            day.calls += count;
             day.cost += call.usage.cost;
             day.sessionIds.add(session.sessionId);
           }
@@ -420,29 +477,67 @@ export function aggregateStats(input: AggregateStatsInput): AggregatedStats {
     }
   }
 
-  // Extension sidecars (deduplicated against session `usage` entries via id)
+  // Deduplicate sidecars by id and apply external sidecars before pi-statistics observer sidecars
+  const seenSidecarIds = new Set<string>();
+  const externalSidecars: SidecarCallRecord[] = [];
+  const observerSidecars: SidecarCallRecord[] = [];
   for (const sidecar of input.sidecars) {
-    if (seenUsageRefIds.has(sidecar.id)) continue;
+    if (seenSidecarIds.has(sidecar.id)) continue;
+    seenSidecarIds.add(sidecar.id);
+    if (isObserverSidecar(sidecar)) {
+      observerSidecars.push(sidecar);
+    } else {
+      externalSidecars.push(sidecar);
+    }
+  }
 
+  const applySidecar = (sidecar: SidecarCallRecord): void => {
     addUsageToTotals(allTimeTotals, sidecar.usage);
     if (sidecar.ts > 0) {
       allTimeActiveDates.add(toLocalDateKey(sidecar.ts));
     }
+    const displayName = formatModelDisplayName(sidecar.provider, sidecar.model, sidecar.label);
+    allTimeModelCalls.set(displayName, (allTimeModelCalls.get(displayName) ?? 0) + 1);
+
+    if (sidecar.sessionId && sidecar.sessionId === input.currentSessionId) {
+      addUsageToTotals(currentTotals, sidecar.usage);
+    }
 
     if (sidecar.ts >= cutoffTs) {
       addUsageToTotals(rangeTotals, sidecar.usage);
-      addModelBucket(
-        sidecar.provider,
-        sidecar.model,
-        sidecar.label,
-        sidecar.usage,
-      );
-      const tokens = computeTotalTokens(sidecar.usage);
-      const day = getDailyBucket(toLocalDateKey(sidecar.ts));
-      day.tokens += tokens;
-      day.calls++;
-      day.cost += sidecar.usage.cost;
+      addModelBucket(sidecar.provider, sidecar.model, sidecar.label, sidecar.usage);
+      if (sidecar.ts > 0) {
+        const tokens = computeTotalTokens(sidecar.usage);
+        const day = getDailyBucket(toLocalDateKey(sidecar.ts));
+        day.tokens += tokens;
+        day.calls++;
+        day.cost += sidecar.usage.cost;
+      }
     }
+  };
+
+  for (const sidecar of externalSidecars) {
+    if (seenUsageRefIds.has(sidecar.id)) continue;
+    applySidecar(sidecar);
+    externalRecords.push({
+      provider: sidecar.provider,
+      model: sidecar.model,
+      usage: sidecar.usage,
+      ts: sidecar.ts,
+      consumed: false,
+    });
+  }
+
+  for (const sidecar of observerSidecars) {
+    if (seenUsageRefIds.has(sidecar.id)) continue;
+    const match = externalRecords.find(
+      (ext) => !ext.consumed && matchesExternalTelemetry(ext, sidecar),
+    );
+    if (match) {
+      match.consumed = true;
+      continue;
+    }
+    applySidecar(sidecar);
   }
 
   const finalTotals = finalizeTotals(rangeTotals);

@@ -82,6 +82,10 @@ export function extractTokenUsage(raw: unknown): TokenUsage | null {
   return { input, output, cacheRead, cacheWrite, reasoning, cost };
 }
 
+export function zeroUsage(): TokenUsage {
+  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0 };
+}
+
 export function hasNonZeroUsage(usage: TokenUsage): boolean {
   return (
     usage.input > 0 ||
@@ -91,6 +95,21 @@ export function hasNonZeroUsage(usage: TokenUsage): boolean {
     usage.reasoning > 0 ||
     usage.cost > 0
   );
+}
+
+/**
+ * Split a `"provider/model"` string on the first `/` so model IDs containing
+ * slashes (e.g. `openrouter/typesafe/jev-1.14`) retain their full model suffix.
+ */
+export function splitProviderModel(raw: unknown): { provider: string; model: string } | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const idx = trimmed.indexOf("/");
+  if (idx > 0 && idx < trimmed.length - 1) {
+    return { provider: trimmed.slice(0, idx), model: trimmed.slice(idx + 1) };
+  }
+  return { provider: "unknown", model: trimmed };
 }
 
 export function normalizeToolName(raw: unknown): string {
@@ -274,6 +293,147 @@ function resolveModelAttribution(
   return { provider: provider || "unknown", model };
 }
 
+function hasValidCallCost(call: Record<string, unknown>): boolean {
+  return typeof call.cost === "number" && Number.isFinite(call.cost) && call.cost >= 0;
+}
+
+function isCompletedCodemodeCall(call: unknown, name: string): call is Record<string, unknown> {
+  if (!isRecord(call) || call.name !== name || call.status === "running") {
+    return false;
+  }
+  return call.status === "ok" || call.status === undefined || hasValidCallCost(call);
+}
+
+/**
+ * Extract decision-model calls from a `codemode` `toolResult` entry (`details.calls`).
+ * Returns `null` when no completed `models.classify` calls are present so callers
+ * can fall back to generic `nestedUsage` handling.
+ */
+export function extractCodemodeDecisionCalls(
+  msg: Record<string, unknown>,
+  opts: { ts: number; toolCallId: string; entryIndex: number },
+): ModelCallRecord[] | null {
+  if (!isRecord(msg.details) || !Array.isArray(msg.details.calls)) {
+    return null;
+  }
+
+  const classifyCalls = msg.details.calls.filter((c) =>
+    isCompletedCodemodeCall(c, "models.classify"),
+  );
+  if (classifyCalls.length === 0) {
+    return null;
+  }
+
+  const generateImageCalls = msg.details.calls.filter((c) =>
+    isCompletedCodemodeCall(c, "models.generateImages"),
+  );
+  const nestedUsage = extractTokenUsage(msg.usage ?? msg.details.usage);
+
+  const resolved = classifyCalls.map((call, idx) => {
+    const attr = splitProviderModel(call.args) ?? {
+      provider: "summary",
+      model: "Tools / summaries",
+    };
+    const hasCost = hasValidCallCost(call);
+    const cost = hasCost ? (call.cost as number) : 0;
+    const digest =
+      typeof call.id === "string" && call.id.trim()
+        ? call.id.trim()
+        : `${opts.toolCallId}:classify:${idx}`;
+    return { ...attr, hasCost, cost, digest };
+  });
+
+  const usageBearing = resolved.filter((r) => r.hasCost);
+  const targets = usageBearing.length > 0 ? usageBearing : resolved;
+  const distinctKeys = new Set(targets.map((r) => `${r.provider}\0${r.model}`));
+  const reportedCostSum = usageBearing.reduce((sum, r) => sum + r.cost, 0);
+
+  const records: ModelCallRecord[] = [];
+  const pushDecisionRecord = (
+    item: (typeof resolved)[number],
+    usage: TokenUsage,
+  ): void => {
+    records.push({
+      ts: opts.ts,
+      provider: item.provider,
+      model: item.model,
+      kind: "decision",
+      usage,
+      fingerprint: makeModelFingerprint({
+        ts: opts.ts,
+        provider: item.provider,
+        model: item.model,
+        kind: "decision",
+        usage,
+        digest: item.digest,
+      }),
+    });
+  };
+
+  if (distinctKeys.size === 1 && generateImageCalls.length === 0) {
+    const primary = targets[0];
+    const targetTotalCost = nestedUsage
+      ? nestedUsage.cost > 0
+        ? nestedUsage.cost
+        : reportedCostSum
+      : reportedCostSum;
+    const nonPrimaryCostSum = resolved.reduce(
+      (sum, r) => (r === primary ? sum : sum + r.cost),
+      0,
+    );
+
+    for (const item of resolved) {
+      const usage: TokenUsage =
+        item === primary
+          ? {
+              ...(nestedUsage ?? zeroUsage()),
+              cost: Math.max(0, targetTotalCost - nonPrimaryCostSum),
+            }
+          : { ...zeroUsage(), cost: item.cost };
+      pushDecisionRecord(item, usage);
+    }
+    return records;
+  }
+
+  for (const item of resolved) {
+    pushDecisionRecord(item, { ...zeroUsage(), cost: item.cost });
+  }
+
+  if (nestedUsage) {
+    const remainderUsage: TokenUsage = {
+      input: nestedUsage.input,
+      output: nestedUsage.output,
+      cacheRead: nestedUsage.cacheRead,
+      cacheWrite: nestedUsage.cacheWrite,
+      reasoning: nestedUsage.reasoning,
+      cost: Math.max(0, nestedUsage.cost - reportedCostSum),
+    };
+    if (hasNonZeroUsage(remainderUsage) || generateImageCalls.length > 0) {
+      records.push({
+        ts: opts.ts,
+        provider: "summary",
+        model: "Tools / summaries",
+        kind: "toolResult",
+        usage: remainderUsage,
+        callCount: generateImageCalls.length,
+        fingerprint: makeModelFingerprint({
+          ts: opts.ts,
+          provider: "summary",
+          model: "Tools / summaries",
+          kind: "toolResult",
+          usage: remainderUsage,
+          digest:
+            typeof msg.toolCallId === "string" && msg.toolCallId.trim()
+              ? msg.toolCallId.trim()
+              : `tr:${opts.entryIndex}`,
+        }),
+      });
+    }
+  }
+
+  return records;
+}
+
 function finalizeTimestamps(rawTimestamps: readonly number[]): number[] {
   if (rawTimestamps.length === 0) return [];
   const buckets = new Set<number>();
@@ -399,47 +559,56 @@ export function parseSessionEntries(
 
       if (role === "toolResult") {
         messageCount++;
+        const ts = msgTs || entryTs || 0;
+        const toolCallId =
+          typeof msg.toolCallId === "string" && msg.toolCallId.trim()
+            ? msg.toolCallId.trim()
+            : typeof entry.id === "string" && entry.id.trim()
+              ? entry.id.trim()
+              : `${sessionId || meta.filePath}:tool:${i}`;
         const toolName = normalizeToolName(msg.toolName ?? msg.name);
         if (toolName) {
-          const toolCallId =
-            typeof msg.toolCallId === "string" && msg.toolCallId.trim()
-              ? msg.toolCallId.trim()
-              : typeof entry.id === "string" && entry.id.trim()
-                ? entry.id.trim()
-                : `${sessionId || meta.filePath}:tool:${i}`;
           toolCalls.push({
-            ts: msgTs || entryTs || 0,
+            ts,
             toolCallId,
             toolName,
             isError: Boolean(msg.isError),
           });
         }
 
-        const nestedUsageRaw =
-          msg.usage ?? (isRecord(msg.details) ? msg.details.usage : undefined);
-        const nestedUsage = extractTokenUsage(nestedUsageRaw);
-        if (nestedUsage && hasNonZeroUsage(nestedUsage)) {
-          const { provider, model } = resolveModelAttribution(
-            msg.provider,
-            msg.model,
-            "Tools / summaries",
-          );
-          const ts = msgTs || entryTs || 0;
-          modelCalls.push({
-            ts,
-            provider,
-            model,
-            kind: "toolResult",
-            usage: nestedUsage,
-            fingerprint: makeModelFingerprint({
+        const codemodeRecords = extractCodemodeDecisionCalls(msg, {
+          ts,
+          toolCallId,
+          entryIndex: i,
+        });
+        if (codemodeRecords) {
+          modelCalls.push(...codemodeRecords);
+        } else {
+          const nestedUsageRaw =
+            msg.usage ?? (isRecord(msg.details) ? msg.details.usage : undefined);
+          const nestedUsage = extractTokenUsage(nestedUsageRaw);
+          if (nestedUsage && hasNonZeroUsage(nestedUsage)) {
+            const { provider, model } = resolveModelAttribution(
+              msg.provider,
+              msg.model,
+              "Tools / summaries",
+            );
+            modelCalls.push({
               ts,
               provider,
               model,
               kind: "toolResult",
               usage: nestedUsage,
-              digest: typeof msg.toolCallId === "string" ? msg.toolCallId : `tr:${i}`,
-            }),
-          });
+              fingerprint: makeModelFingerprint({
+                ts,
+                provider,
+                model,
+                kind: "toolResult",
+                usage: nestedUsage,
+                digest: typeof msg.toolCallId === "string" ? msg.toolCallId : `tr:${i}`,
+              }),
+            });
+          }
         }
         continue;
       }
@@ -479,9 +648,18 @@ export function parseSessionEntries(
 
     if (entryType === "usage") {
       const usage = extractTokenUsage(entry.usage);
-      if (usage && hasNonZeroUsage(usage)) {
+      const rawModel = typeof entry.model === "string" ? entry.model.trim() : "";
+      const kind = typeof entry.kind === "string" && entry.kind.trim() ? entry.kind.trim() : "usage";
+      const effectiveUsage =
+        usage ??
+        (rawModel && rawModel !== "<synthetic>" && /decision|classif/i.test(kind)
+          ? zeroUsage()
+          : null);
+      if (
+        effectiveUsage &&
+        (hasNonZeroUsage(effectiveUsage) || (rawModel.length > 0 && rawModel !== "<synthetic>"))
+      ) {
         const { provider, model } = resolveModelAttribution(entry.provider, entry.model);
-        const kind = typeof entry.kind === "string" && entry.kind.trim() ? entry.kind.trim() : "usage";
         const ts = entryTs || startedAt || 0;
         const entryId = typeof entry.id === "string" ? entry.id.trim() : "";
         const usageRefId = sessionId && entryId ? `${sessionId}:${entryId}` : undefined;
@@ -490,14 +668,14 @@ export function parseSessionEntries(
           provider,
           model,
           kind,
-          usage,
+          usage: effectiveUsage,
           usageRefId,
           fingerprint: makeModelFingerprint({
             ts,
             provider,
             model,
             kind,
-            usage,
+            usage: effectiveUsage,
             digest: entryId || `usage:${i}`,
           }),
         });
@@ -626,7 +804,14 @@ export async function scanSidecars(agentDir: string): Promise<SidecarCallRecord[
         const id = typeof obj.id === "string" ? obj.id.trim() : "";
         if (!id || seenIds.has(id)) continue;
 
-        const usage = extractTokenUsage(obj.usage);
+        const isDecisionSidecar =
+          typeof obj.model === "string" &&
+          obj.model.trim().length > 0 &&
+          (/decision|classif/i.test(String(obj.label ?? "")) ||
+            /decision|classif/i.test(String(obj.kind ?? "")));
+        const usage =
+          extractTokenUsage(obj.usage) ??
+          (obj.usage === undefined && isDecisionSidecar ? zeroUsage() : null);
         if (!usage) continue;
         const ts = parseTimestampMs(obj.ts);
         if (!ts) continue;
@@ -638,9 +823,22 @@ export async function scanSidecars(agentDir: string): Promise<SidecarCallRecord[
         const label =
           typeof obj.label === "string" && obj.label.trim() ? obj.label.trim() : source;
         const { provider, model } = resolveModelAttribution(obj.provider, obj.model);
+        const sessionId =
+          typeof obj.sessionId === "string" && obj.sessionId.trim()
+            ? obj.sessionId.trim()
+            : undefined;
 
         seenIds.add(id);
-        records.push({ id, ts, source, label, provider, model, usage });
+        records.push({
+          id,
+          ts,
+          source,
+          label,
+          provider,
+          model,
+          usage,
+          ...(sessionId ? { sessionId } : {}),
+        });
       }
     }
   }
