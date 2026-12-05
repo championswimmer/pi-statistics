@@ -98,6 +98,24 @@ function formatModelDisplayName(provider: string, model: string, kind?: string):
   return kind ? `${base} (${kind})` : base;
 }
 
+function resolveModelBucketIdentity(
+  provider: string,
+  model: string,
+  kind: string | undefined,
+  groupByModelName: boolean,
+): { key: string; displayName: string } {
+  if (groupByModelName) {
+    return {
+      key: `model\0${model}`,
+      displayName: model,
+    };
+  }
+  return {
+    key: `${provider}\0${model}\0${kind ?? ""}`,
+    displayName: formatModelDisplayName(provider, model, kind),
+  };
+}
+
 function computeStreaks(
   dateKeys: Iterable<string>,
   now: number,
@@ -210,6 +228,7 @@ export interface AggregateStatsInput {
   toolSources: ToolSourceMap;
   timeFrame: TimeFrame;
   modelSortBy: ModelSortBy;
+  groupByModelName?: boolean;
   includeSubagents: boolean;
   idleThresholdMinutes: number;
   currentSessionId?: string;
@@ -220,6 +239,7 @@ export interface AggregateStatsInput {
 /** Aggregate deduplicated model, tool, and session statistics for the requested timeframe. */
 export function aggregateStats(input: AggregateStatsInput): AggregatedStats {
   const now = input.now ?? Date.now();
+  const groupByModelName = input.groupByModelName ?? false;
   const cutoffTs =
     input.timeFrame === "all" ? 0 : now - TIME_FRAME_MS[input.timeFrame];
   const idleThresholdMs = Math.max(1, input.idleThresholdMinutes) * 60 * 1000;
@@ -284,7 +304,12 @@ export function aggregateStats(input: AggregateStatsInput): AggregatedStats {
     usage: TokenUsage,
     callCount = 1,
   ): void => {
-    const key = `${provider}\0${model}\0${kind ?? ""}`;
+    const { key, displayName } = resolveModelBucketIdentity(
+      provider,
+      model,
+      kind,
+      groupByModelName,
+    );
     let bucket = modelMap.get(key);
     if (!bucket) {
       bucket = {
@@ -292,7 +317,7 @@ export function aggregateStats(input: AggregateStatsInput): AggregatedStats {
         provider,
         model,
         kind,
-        displayName: formatModelDisplayName(provider, model, kind),
+        displayName,
         calls: 0,
         input: 0,
         output: 0,
@@ -302,6 +327,9 @@ export function aggregateStats(input: AggregateStatsInput): AggregatedStats {
         cost: 0,
       };
       modelMap.set(key, bucket);
+    } else {
+      if (bucket.provider !== provider) bucket.provider = "";
+      if (bucket.kind !== kind) bucket.kind = undefined;
     }
     bucket.calls += callCount;
     bucket.input += usage.input;
@@ -355,7 +383,12 @@ export function aggregateStats(input: AggregateStatsInput): AggregatedStats {
           allTimeActiveDates.add(toLocalDateKey(call.ts));
         }
         if (count > 0) {
-          const displayName = formatModelDisplayName(call.provider, call.model, call.kind);
+          const { displayName } = resolveModelBucketIdentity(
+            call.provider,
+            call.model,
+            call.kind,
+            groupByModelName,
+          );
           allTimeModelCalls.set(displayName, (allTimeModelCalls.get(displayName) ?? 0) + count);
         }
         const isExternalSessionUsage =
@@ -496,7 +529,12 @@ export function aggregateStats(input: AggregateStatsInput): AggregatedStats {
     if (sidecar.ts > 0) {
       allTimeActiveDates.add(toLocalDateKey(sidecar.ts));
     }
-    const displayName = formatModelDisplayName(sidecar.provider, sidecar.model, sidecar.label);
+    const { displayName } = resolveModelBucketIdentity(
+      sidecar.provider,
+      sidecar.model,
+      sidecar.label,
+      groupByModelName,
+    );
     allTimeModelCalls.set(displayName, (allTimeModelCalls.get(displayName) ?? 0) + 1);
 
     if (sidecar.sessionId && sidecar.sessionId === input.currentSessionId) {

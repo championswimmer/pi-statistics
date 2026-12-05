@@ -324,3 +324,115 @@ test("aggregateStats honors callCount: 0, 1-to-1 dedupes observer sidecars, and 
   assert.equal(remainderRow?.calls, 0);
   assert.equal(remainderRow?.totalTokens, 60);
 });
+
+test("aggregateStats groupByModelName merges same model ID across providers and preserves slash-containing model IDs", () => {
+  const s1 = makeSession({
+    sessionId: "s-group",
+    filePath: "/tmp/s-group.jsonl",
+    startedAt: NOW - 2 * HOUR,
+    endedAt: NOW - 1000,
+    eventTimestamps: [NOW - 2 * HOUR, NOW - 1000],
+    modelCalls: [
+      // Two providers for gpt-5 within 24h
+      {
+        ts: NOW - HOUR,
+        provider: "openai",
+        model: "gpt-5",
+        usage: { input: 1000, output: 200, cacheRead: 1000, cacheWrite: 0, reasoning: 0, cost: 0.2 },
+        fingerprint: "fp-g1",
+      },
+      {
+        ts: NOW - 30 * 60 * 1000,
+        provider: "openai-codex",
+        model: "gpt-5",
+        usage: { input: 2000, output: 300, cacheRead: 3000, cacheWrite: 0, reasoning: 50, cost: 0.3 },
+        fingerprint: "fp-g2",
+      },
+      // Out-of-range gpt-5 call (10 days ago) must be excluded in 24h before grouping
+      {
+        ts: NOW - 10 * DAY,
+        provider: "azure",
+        model: "gpt-5",
+        usage: { input: 9000, output: 9000, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 9.0 },
+        fingerprint: "fp-g-old",
+      },
+      // Distinct model ID gpt-5-mini
+      {
+        ts: NOW - 20 * 60 * 1000,
+        provider: "openai",
+        model: "gpt-5-mini",
+        usage: { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.05 },
+        fingerprint: "fp-g3",
+      },
+      // Slash-containing model ID on openrouter must NOT be split at '/'
+      {
+        ts: NOW - 10 * 60 * 1000,
+        provider: "openrouter",
+        model: "openai/gpt-5",
+        usage: { input: 400, output: 100, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.05 },
+        fingerprint: "fp-g4",
+      },
+    ],
+  });
+
+  // groupByModelName: false keeps openai/gpt-5 and openai-codex/gpt-5 separate
+  const ungrouped = aggregateStats({
+    sessions: [s1],
+    sidecars: [],
+    toolSources: new Map(),
+    timeFrame: "24h",
+    modelSortBy: "tokens",
+    groupByModelName: false,
+    includeSubagents: true,
+    idleThresholdMinutes: 15,
+    now: NOW,
+  });
+  assert.equal(ungrouped.models.length, 4);
+  assert.ok(ungrouped.models.some((m) => m.displayName === "openai/gpt-5"));
+  assert.ok(ungrouped.models.some((m) => m.displayName === "openai-codex/gpt-5"));
+  assert.ok(ungrouped.models.some((m) => m.displayName === "openai/gpt-5-mini"));
+  assert.ok(ungrouped.models.some((m) => m.displayName === "openrouter/openai/gpt-5"));
+
+  // groupByModelName: true combines openai + openai-codex gpt-5, keeps gpt-5-mini and openai/gpt-5 separate
+  const grouped = aggregateStats({
+    sessions: [s1],
+    sidecars: [],
+    toolSources: new Map(),
+    timeFrame: "24h",
+    modelSortBy: "tokens",
+    groupByModelName: true,
+    includeSubagents: true,
+    idleThresholdMinutes: 15,
+    now: NOW,
+  });
+
+  assert.equal(grouped.models.length, 3);
+
+  const gpt5 = grouped.models.find((m) => m.displayName === "gpt-5");
+  assert.ok(gpt5);
+  assert.equal(gpt5.provider, "");
+  assert.equal(gpt5.calls, 2);
+  assert.equal(gpt5.input, 3000);
+  assert.equal(gpt5.output, 500);
+  assert.equal(gpt5.cacheRead, 4000);
+  assert.equal(gpt5.reasoning, 50);
+  assert.equal(gpt5.totalTokens, 7500);
+  assert.ok(Math.abs(gpt5.cost - 0.5) < 1e-9);
+  // Recalculated cache hit rate: 4000 / (3000 + 4000 + 0)
+  assert.ok(Math.abs(gpt5.cacheHitRate - 4000 / 7000) < 1e-9);
+  // Total 24h tokens: 7500 + 600 + 500 = 8600; total 24h cost: 0.5 + 0.05 + 0.05 = 0.6
+  assert.ok(Math.abs(gpt5.tokenShare - 7500 / 8600) < 1e-9);
+  assert.ok(Math.abs(gpt5.costShare - 0.5 / 0.6) < 1e-9);
+  assert.equal(grouped.sessions.favoriteModel, "gpt-5");
+
+  const gpt5Mini = grouped.models.find((m) => m.displayName === "gpt-5-mini");
+  assert.ok(gpt5Mini);
+  assert.equal(gpt5Mini.provider, "openai");
+  assert.equal(gpt5Mini.calls, 1);
+
+  const openrouterGpt5 = grouped.models.find((m) => m.displayName === "openai/gpt-5");
+  assert.ok(openrouterGpt5);
+  assert.equal(openrouterGpt5.provider, "openrouter");
+  assert.equal(openrouterGpt5.calls, 1);
+  assert.equal(openrouterGpt5.totalTokens, 500);
+});

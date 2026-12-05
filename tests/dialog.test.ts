@@ -28,6 +28,7 @@ const defaultSettings: StatisticsSettings = {
   defaultTab: "overview",
   numberFormat: "compact",
   modelSortBy: "tokens",
+  groupByModelName: false,
   showCost: true,
   showHeatmap: true,
   includeSubagents: true,
@@ -643,4 +644,98 @@ test("StatsDialog ignores non-header clicks, right-clicks, and mouse when mouseE
     undefined,
   );
   assert.equal(regularDialog.getState().columnSorts?.tools, undefined);
+});
+
+test("StatsDialog toggles groupByModelName with 'm' and formatPlainTextSummary reflects grouped models", () => {
+  const multiProviderSessions: SessionRecord[] = [
+    {
+      ...sampleSessions[0],
+      modelCalls: [
+        {
+          ts: NOW - 120_000,
+          provider: "openai",
+          model: "gpt-5",
+          usage: {
+            input: 10_000,
+            output: 2_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            reasoning: 0,
+            cost: 0.2,
+          },
+          fingerprint: "mp-1",
+        },
+        {
+          ts: NOW - 90_000,
+          provider: "openai-codex",
+          model: "gpt-5",
+          usage: {
+            input: 5_000,
+            output: 1_000,
+            cacheRead: 0,
+            cacheWrite: 0,
+            reasoning: 0,
+            cost: 0.1,
+          },
+          fingerprint: "mp-2",
+        },
+      ],
+    },
+  ];
+
+  const { dialog } = createDialog(32, {
+    sessions: multiProviderSessions,
+    initialTab: "models",
+  });
+
+  assert.equal(dialog.getState().groupByModelName, false);
+  let lines = dialog.render(110);
+  let plainLines = lines.map((l) => stripTerminalSequences(l));
+  assert.ok(plainLines.some((l) => l.includes("group: provider/model (m)")));
+  assert.ok(plainLines.some((l) => l.includes("openai/gpt-5")));
+  assert.ok(plainLines.some((l) => l.includes("openai-codex/gpt-5")));
+
+  // Press 'm' to group by model name
+  dialog.handleInput("m");
+  assert.equal(dialog.getState().groupByModelName, true);
+  for (const width of [68, 72, 96, 110]) {
+    lines = dialog.render(width);
+    for (const line of lines) {
+      assert.equal(visibleWidth(line), width, `width mismatch at ${width}: ${line}`);
+    }
+  }
+  plainLines = dialog.render(110).map((l) => stripTerminalSequences(l));
+  assert.ok(plainLines.some((l) => l.includes("1 model(s)")));
+  assert.ok(plainLines.some((l) => l.includes("group: model (m)")));
+  assert.ok(plainLines.some((l) => l.includes(" gpt-5 ")));
+  assert.ok(!plainLines.some((l) => l.includes("openai/gpt-5")));
+  assert.ok(!plainLines.some((l) => l.includes("openai-codex/gpt-5")));
+
+  // Press 'M' to toggle back off
+  dialog.handleInput("M");
+  assert.equal(dialog.getState().groupByModelName, false);
+  plainLines = dialog.render(110).map((l) => stripTerminalSequences(l));
+  assert.ok(plainLines.some((l) => l.includes("2 model(s)")));
+  assert.ok(plainLines.some((l) => l.includes("openai/gpt-5")));
+  assert.ok(plainLines.some((l) => l.includes("openai-codex/gpt-5")));
+
+  // formatPlainTextSummary with groupByModelName: true
+  const groupedStats = aggregateStats({
+    sessions: multiProviderSessions,
+    sidecars: [],
+    toolSources: new Map(),
+    timeFrame: "30d",
+    modelSortBy: "tokens",
+    groupByModelName: true,
+    includeSubagents: true,
+    idleThresholdMinutes: 15,
+    currentSessionId: "s1",
+    now: NOW,
+  });
+  const text = formatPlainTextSummary(groupedStats, {
+    ...defaultSettings,
+    groupByModelName: true,
+  });
+  assert.match(text, /  - gpt-5: 2 calls/);
+  assert.doesNotMatch(text, /openai\/gpt-5/);
 });

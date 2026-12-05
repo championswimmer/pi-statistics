@@ -93,6 +93,7 @@ export interface StatsDialogStateSnapshot {
   timeFrame: TimeFrame;
   numberFormat: NumberFormat;
   modelSortBy: ModelSortBy;
+  groupByModelName: boolean;
   columnSorts?: ColumnSortMap;
 }
 
@@ -107,6 +108,7 @@ export interface StatsDialogOptions {
   initialTimeFrame?: TimeFrame;
   initialNumberFormat?: NumberFormat;
   initialModelSortBy?: ModelSortBy;
+  initialGroupByModelName?: boolean;
   initialColumnSorts?: ColumnSortMap;
   mouseEnabled?: boolean;
   now?: number;
@@ -129,6 +131,7 @@ export class StatsDialog implements Component {
   private timeFrame: TimeFrame;
   private numberFormat: NumberFormat;
   private modelSortBy: ModelSortBy;
+  private groupByModelName: boolean;
   private columnSorts: ColumnSortMap;
   private columnHitboxes: ColumnHitbox[] = [];
   private scrollOffset = 0;
@@ -161,6 +164,7 @@ export class StatsDialog implements Component {
     this.timeFrame = options.initialTimeFrame ?? options.settings.defaultTimeFrame;
     this.numberFormat = options.initialNumberFormat ?? options.settings.numberFormat;
     this.modelSortBy = options.initialModelSortBy ?? options.settings.modelSortBy;
+    this.groupByModelName = options.initialGroupByModelName ?? options.settings.groupByModelName;
     this.columnSorts = options.initialColumnSorts ? { ...options.initialColumnSorts } : {};
   }
 
@@ -172,6 +176,7 @@ export class StatsDialog implements Component {
       timeFrame: this.timeFrame,
       numberFormat: this.numberFormat,
       modelSortBy: this.modelSortBy,
+      groupByModelName: this.groupByModelName,
       columnSorts: { ...this.columnSorts },
     };
   }
@@ -183,7 +188,7 @@ export class StatsDialog implements Component {
   }
 
   private getStats(): AggregatedStats {
-    const key = `${this.timeFrame}:${this.modelSortBy}:${this.sessions.length}:${this.sidecars.length}`;
+    const key = `${this.timeFrame}:${this.modelSortBy}:${this.groupByModelName}:${this.sessions.length}:${this.sidecars.length}`;
     if (!this.cachedStats || this.cachedStatsKey !== key) {
       this.cachedStats = aggregateStats({
         sessions: this.sessions,
@@ -191,6 +196,7 @@ export class StatsDialog implements Component {
         toolSources: this.toolSources,
         timeFrame: this.timeFrame,
         modelSortBy: this.modelSortBy,
+        groupByModelName: this.groupByModelName,
         includeSubagents: this.settings.includeSubagents,
         idleThresholdMinutes: this.settings.idleThresholdMinutes,
         currentSessionId: this.currentSessionId,
@@ -321,6 +327,17 @@ export class StatsDialog implements Component {
       delete this.columnSorts.models;
       this.scrollOffset = 0;
       this.statusMessage = `Models sorted by ${this.modelSortBy}`;
+      this.invalidate();
+      this.cb.requestRender();
+      return;
+    }
+
+    if (data === "m" || data === "M") {
+      this.groupByModelName = !this.groupByModelName;
+      this.scrollOffset = 0;
+      this.statusMessage = this.groupByModelName
+        ? "Models grouped by model name"
+        : "Models grouped by provider/model";
       this.invalidate();
       this.cb.requestRender();
       return;
@@ -794,9 +811,10 @@ export class StatsDialog implements Component {
       ? `${activeCol.label} ${sort!.direction === "asc" ? "▲" : "▼"}`
       : `${this.modelSortBy} (o)`;
     const clickHint = this.mouseEnabled && innerWidth >= 68 ? " · click headers" : "";
+    const groupDesc = this.groupByModelName ? "model" : "provider/model";
     const summaryHeader =
       `${pad}${t.fg("muted", `${stats.models.length} model(s)`)}  ` +
-      t.fg("dim", `sort: ${sortDesc}${clickHint}`);
+      t.fg("dim", `group: ${groupDesc} (m) · sort: ${sortDesc}${clickHint}`);
 
     const sortedModels = sortTableRows(stats.models, columns, sort);
     const rowLines: string[] = [];
@@ -1136,12 +1154,17 @@ export class StatsDialog implements Component {
     const t = this.theme;
     const hint = this.statusMessage
       ? t.fg("accent", ` ${this.statusMessage}`)
-      : innerWidth >= 82
+      : innerWidth >= 104
         ? t.fg(
             "dim",
-            " Tab/1-4 views · ←/→ range · ↑/↓ scroll · e exact · o sort · u rescan · s settings · Esc close",
+            " Tab/1-4 views · ←/→ range · ↑/↓ scroll · e exact · o sort · m group · u rescan · s settings · Esc close",
           )
-        : t.fg("dim", " Tab/1-4 · ←/→ range · ↑/↓ · e exact · u rescan · s settings · Esc");
+        : innerWidth >= 86
+          ? t.fg(
+              "dim",
+              " Tab/1-4 · ←/→ range · ↑/↓ · e exact · o sort · m group · u rescan · s settings · Esc",
+            )
+          : t.fg("dim", " Tab/1-4 · ←/→ range · ↑/↓ · e exact · u rescan · s settings · Esc");
 
     return [t.fg("border", "─".repeat(innerWidth)), truncateToWidth(hint, innerWidth, "…", false)];
   }
