@@ -217,6 +217,7 @@ async function handleStatsCommand(
       toolSources,
       timeFrame: parsed.timeFrame ?? settings.defaultTimeFrame,
       modelSortBy: settings.modelSortBy,
+      groupByModelName: settings.groupByModelName,
       includeSubagents: settings.includeSubagents,
       idleThresholdMinutes: settings.idleThresholdMinutes,
       currentSessionId,
@@ -247,6 +248,7 @@ async function handleStatsCommand(
             initialTimeFrame: viewState.timeFrame ?? settings.defaultTimeFrame,
             initialNumberFormat: viewState.numberFormat ?? settings.numberFormat,
             initialModelSortBy: viewState.modelSortBy ?? settings.modelSortBy,
+            initialGroupByModelName: viewState.groupByModelName ?? settings.groupByModelName,
             initialColumnSorts: viewState.columnSorts,
             mouseEnabled: tui.mode === "fullscreen",
           },
@@ -315,6 +317,10 @@ async function handleStatsCommand(
         prevSettings.modelSortBy !== settings.modelSortBy
           ? settings.modelSortBy
           : latestState?.modelSortBy,
+      groupByModelName:
+        prevSettings.groupByModelName !== settings.groupByModelName
+          ? settings.groupByModelName
+          : latestState?.groupByModelName,
       columnSorts: nextColumnSorts,
     };
   }

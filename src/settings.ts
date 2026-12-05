@@ -75,6 +75,12 @@ export const statisticsSettingsSchema = defineSettings({
         { value: "calls", label: "Model calls" },
       ],
     }),
+    groupByModelName: field.boolean({
+      tab: "display",
+      label: "Group by model name",
+      description: "Combine stats across providers for the same model ID (e.g. gpt-5).",
+      default: false,
+    }),
     showCost: field.boolean({
       tab: "display",
       label: "Show recorded costs",

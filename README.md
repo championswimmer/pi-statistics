@@ -47,6 +47,7 @@ You can combine a timeframe and tab, e.g. `/stats models 7d`.
 | `↑` `↓` / `j` `k` / `PgUp` `PgDn` | Scroll lists |
 | `e` | Toggle compact (`1.4M`) vs exact (`1,420,105`) numbers |
 | `o` | Cycle model sort (`tokens` → `cost` → `calls`) |
+| `m` | Toggle grouping by model name vs provider/model |
 | `u` | Force full rescan & rebuild index cache |
 | `s` | Open `/stats settings` |
 | `Esc` / `q` | Close dialog |
@@ -55,7 +56,7 @@ You can combine a timeframe and tab, e.g. `/stats models 7d`.
 
 Run `/stats settings` (or press `s` inside `/stats`) to configure:
 
-- **Display**: default timeframe, default tab, number format (`compact` / `exact`), model sort order, show cost, show activity heatmap.
+- **Display**: default timeframe, default tab, number format (`compact` / `exact`), model sort order, group by model name, show cost, show activity heatmap.
 - **Data & Scanning**: include subagent sessions, include extension sidecars, active-duration idle gap cap, extra session directories.
 
 Settings are saved via [`pi-extension-settings-tui`](https://github.com/championswimmer/pi-extension-settings-tui) to `~/.pi/agent/pi-statistics.json` (Global) or `<cwd>/.pi/pi-statistics.json` (Project).

@@ -20,6 +20,7 @@ test("statistics settings store loads defaults and persists updates", async () =
     assert.equal(defaults.defaultTimeFrame, "30d");
     assert.equal(defaults.defaultTab, "overview");
     assert.equal(defaults.numberFormat, "compact");
+    assert.equal(defaults.groupByModelName, false);
     assert.equal(defaults.includeSubagents, true);
     assert.equal(defaults.idleThresholdMinutes, 15);
 
@@ -30,6 +31,7 @@ test("statistics settings store loads defaults and persists updates", async () =
         ...defaults,
         defaultTimeFrame: "7d",
         numberFormat: "exact",
+        groupByModelName: true,
         idleThresholdMinutes: 30,
       },
       { scope: "global" },
@@ -38,6 +40,7 @@ test("statistics settings store loads defaults and persists updates", async () =
     const reloaded = await loadStatisticsSettings({ agentDir, cwd });
     assert.equal(reloaded.defaultTimeFrame, "7d");
     assert.equal(reloaded.numberFormat, "exact");
+    assert.equal(reloaded.groupByModelName, true);
     assert.equal(reloaded.idleThresholdMinutes, 30);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
