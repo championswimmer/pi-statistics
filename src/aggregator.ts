@@ -4,7 +4,7 @@
  * Merges disk session records, live current-session entries, and extension
  * sidecars with global deduplication across forks and timeframe filtering.
  */
-import { computeActiveDurationMs, normalizeToolName } from "./scanner.js";
+import { computeActiveDurationMs, normalizeToolName } from "./scanner.ts";
 import {
   TIME_FRAME_MS,
   type AggregatedStats,
@@ -20,7 +20,7 @@ import {
   type ToolSourceMap,
   type ToolStatRow,
   type TotalsSummary,
-} from "./types.js";
+} from "./types.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

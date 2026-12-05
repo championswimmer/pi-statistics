@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { aggregateStats, computeCacheHitRate, computeTotalTokens } from "../src/aggregator.ts";
+import { buildToolSourceMap } from "../src/tool-sources.ts";
+import type { SessionRecord, SidecarCallRecord } from "../src/types.ts";
+
+const NOW = Date.parse("2026-12-05T12:00:00.000Z");
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+function makeSession(overrides: Partial<SessionRecord>): SessionRecord {
+  return {
+    filePath: "/tmp/s.jsonl",
+    mtimeMs: NOW,
+    size: 100,
+    sessionId: "s-default",
+    cwd: "/tmp/proj",
+    startedAt: NOW - HOUR,
+    endedAt: NOW - 1000,
+    eventTimestamps: [NOW - HOUR, NOW - 1000],
+    messageCount: 2,
+    userTurns: 1,
+    modelCalls: [],
+    toolCalls: [],
+    isSubagent: false,
+    ...overrides,
+  };
+}
+
+test("computeTotalTokens does not double-count reasoning and computes cache hit rate", () => {
+  const usage = {
+    input: 100,
+    output: 50,
+    cacheRead: 300,
+    cacheWrite: 100,
+    reasoning: 25,
+    cost: 0.05,
+  };
+  assert.equal(computeTotalTokens(usage), 550);
+  assert.equal(computeCacheHitRate(usage), 300 / 500);
+});
+
+test("aggregateStats filters timeframes, dedupes forks & sidecars, and attributes tool sources", () => {
+  const sharedCall = {
+    ts: NOW - 2 * HOUR,
+    provider: "anthropic",
+    model: "claude-opus-5",
+    usage: { input: 1000, output: 200, cacheRead: 3000, cacheWrite: 0, reasoning: 50, cost: 0.1 },
+    fingerprint: "fp-shared-1",
+    usageRefId: "s1:u1",
+  };
+
+  const s1 = makeSession({
+    sessionId: "s1",
+    filePath: "/tmp/s1.jsonl",
+    startedAt: NOW - 3 * HOUR,
+    endedAt: NOW - HOUR,
+    eventTimestamps: [NOW - 3 * HOUR, NOW - HOUR],
+    modelCalls: [sharedCall],
+    toolCalls: [
+      { ts: NOW - 2 * HOUR, toolCallId: "tc-shared", toolName: "bash", isError: false },
+      { ts: NOW - 2 * HOUR, toolCallId: "tc-err", toolName: "checklist_create", isError: true },
+    ],
+  });
+
+  // Forked session copying sharedCall + tc-shared and adding one new call
+  const s1Fork = makeSession({
+    sessionId: "s1-fork",
+    filePath: "/tmp/s1-fork.jsonl",
+    startedAt: NOW - 3 * HOUR,
+    endedAt: NOW - 30 * 60 * 1000,
+    eventTimestamps: [NOW - 3 * HOUR, NOW - 30 * 60 * 1000],
+    modelCalls: [
+      sharedCall,
+      {
+        ts: NOW - 40 * 60 * 1000,
+        provider: "openai",
+        model: "gpt-5",
+        usage: { input: 500, output: 100, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.25 },
+        fingerprint: "fp-fork-new",
+      },
+    ],
+    toolCalls: [
+      { ts: NOW - 2 * HOUR, toolCallId: "tc-shared", toolName: "bash", isError: false },
+      { ts: NOW - 40 * 60 * 1000, toolCallId: "tc-removed-ext", toolName: "old_tool", isError: false },
+    ],
+  });
+
+  // Old session (10 days ago) and subagent (5 days ago)
+  const sOld = makeSession({
+    sessionId: "s-old",
+    filePath: "/tmp/s-old.jsonl",
+    startedAt: NOW - 10 * DAY,
+    endedAt: NOW - 10 * DAY + 5 * 60 * 1000,
+    eventTimestamps: [NOW - 10 * DAY, NOW - 10 * DAY + 5 * 60 * 1000],
+    modelCalls: [
+      {
+        ts: NOW - 10 * DAY,
+        provider: "google",
+        model: "gemini-3-pro",
+        usage: { input: 2000, output: 500, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.5 },
+        fingerprint: "fp-old",
+      },
+    ],
+  });
+
+  const sSub = makeSession({
+    sessionId: "s-sub",
+    filePath: "/tmp/run-1/session.jsonl",
+    isSubagent: true,
+    startedAt: NOW - 5 * DAY,
+    endedAt: NOW - 5 * DAY + 60_000,
+    eventTimestamps: [NOW - 5 * DAY, NOW - 5 * DAY + 60_000],
+    modelCalls: [
+      {
+        ts: NOW - 5 * DAY,
+        provider: "openai",
+        model: "gpt-5",
+        usage: { input: 400, output: 100, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.05 },
+        fingerprint: "fp-sub",
+      },
+    ],
+  });
+
+  const sidecars: SidecarCallRecord[] = [
+    // Matches usageRefId s1:u1 -> must be deduped!
+    {
+      id: "s1:u1",
+      ts: NOW - 2 * HOUR,
+      source: "ext",
+      label: "dup",
+      provider: "anthropic",
+      model: "claude-opus-5",
+      usage: sharedCall.usage,
+    },
+    // Unique sidecar in last 24h
+    {
+      id: "sc-unique",
+      ts: NOW - HOUR,
+      source: "auto-permissions",
+      label: "guardian",
+      provider: "anthropic",
+      model: "claude-fable-5",
+      usage: { input: 200, output: 50, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.02 },
+    },
+  ];
+
+  const toolSources = buildToolSourceMap([
+    {
+      name: "bash",
+      sourceInfo: { path: "builtin:bash", source: "builtin", scope: "user", origin: "top-level" },
+    },
+    {
+      name: "checklist_create",
+      sourceInfo: {
+        path: "/tmp/pi-checklist/dist/index.js",
+        source: "npm:pi-checklist@4.2.1",
+        scope: "user",
+        origin: "package",
+      },
+    },
+  ]);
+
+  const stats24h = aggregateStats({
+    sessions: [s1, s1Fork, sOld, sSub],
+    sidecars,
+    toolSources,
+    timeFrame: "24h",
+    modelSortBy: "cost",
+    includeSubagents: true,
+    idleThresholdMinutes: 15,
+    currentSessionId: "s1",
+    now: NOW,
+  });
+
+  // 24h has s1 + s1Fork + sc-unique = 3 calls; s1 + s1Fork deduped cleanly
+  assert.equal(stats24h.totals.calls, 3);
+  assert.equal(stats24h.totals.input, 1700);
+  assert.equal(stats24h.totals.output, 350);
+  assert.equal(stats24h.totals.cacheRead, 3000);
+  assert.ok(Math.abs(stats24h.totals.cost - 0.37) < 1e-9);
+  assert.equal(stats24h.totals.toolCalls, 3);
+  assert.equal(stats24h.totals.toolErrors, 1);
+
+  // All-time includes sOld and sSub too
+  assert.equal(stats24h.allTimeTotals.calls, 5);
+
+  // Models sorted by cost desc: gpt-5 ($0.25) > claude-opus-5 ($0.10) > claude-fable-5 ($0.02)
+  assert.equal(stats24h.models[0].displayName, "openai/gpt-5");
+  assert.equal(stats24h.models[2].displayName, "anthropic/claude-fable-5 (guardian)");
+
+  // Tools attribution
+  const bash = stats24h.tools.find((t) => t.toolName === "bash");
+  const checklist = stats24h.tools.find((t) => t.toolName === "checklist_create");
+  const oldTool = stats24h.tools.find((t) => t.toolName === "old_tool");
+  assert.equal(bash?.source, "built-in");
+  assert.equal(checklist?.source, "pi-checklist");
+  assert.equal(checklist?.errorRate, 1);
+  assert.equal(oldTool?.source, "—");
+
+  // Subagent filtering test on 7d
+  const stats7dNoSub = aggregateStats({
+    sessions: [s1, s1Fork, sOld, sSub],
+    sidecars,
+    toolSources,
+    timeFrame: "7d",
+    modelSortBy: "tokens",
+    includeSubagents: false,
+    idleThresholdMinutes: 15,
+    now: NOW,
+  });
+  assert.equal(stats7dNoSub.sessions.count, 2);
+  assert.equal(stats7dNoSub.sessions.subagentCount, 0);
+  assert.equal(stats7dNoSub.totals.calls, 3);
+});

@@ -12,8 +12,8 @@ import {
   parseSessionContent,
   resolveAgentDir,
   scanSidecars,
-} from "./scanner.js";
-import type { SessionRecord, SidecarCallRecord } from "./types.js";
+} from "./scanner.ts";
+import type { SessionRecord, SidecarCallRecord } from "./types.ts";
 
 export const CACHE_SCHEMA_VERSION = 1;
 const PARSE_CONCURRENCY = 16;

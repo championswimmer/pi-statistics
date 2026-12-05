@@ -10,8 +10,8 @@ import type {
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
-import { aggregateStats } from "./aggregator.js";
-import { scanAllSessions } from "./cache.js";
+import { aggregateStats } from "./aggregator.ts";
+import { scanAllSessions } from "./cache.ts";
 import {
   DIALOG_MAX_HEIGHT_PERCENT,
   StatsDialog,
@@ -19,16 +19,16 @@ import {
   formatPlainTextSummary,
   type StatsDialogAction,
   type StatsDialogStateSnapshot,
-} from "./dialog.js";
-import { parseInMemoryEntries } from "./scanner.js";
+} from "./dialog.ts";
+import { parseInMemoryEntries } from "./scanner.ts";
 import {
   createStatisticsSettingsStore,
   parseExtraSessionDirs,
   statisticsSettingsSchema,
   type StatisticsSettings,
-} from "./settings.js";
-import { buildToolSourceMap } from "./tool-sources.js";
-import type { StatsTab, TimeFrame } from "./types.js";
+} from "./settings.ts";
+import { buildToolSourceMap } from "./tool-sources.ts";
+import type { StatsTab, TimeFrame } from "./types.ts";
 
 export type StatsCommandAction =
   | {

@@ -8,14 +8,14 @@ import { createHash } from "node:crypto";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { parseExtraSessionDirs } from "./settings.js";
+import { parseExtraSessionDirs } from "./settings.ts";
 import type {
   ModelCallRecord,
   SessionRecord,
   SidecarCallRecord,
   TokenUsage,
   ToolCallRecord,
-} from "./types.js";
+} from "./types.ts";
 
 const SUBAGENT_PATH_RE = /[/\\]run-[^/\\]+[/\\]session\.jsonl$/i;
 

@@ -5,8 +5,8 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { toLocalDateKey } from "./aggregator.js";
-import type { DailyActivityPoint, NumberFormat } from "./types.js";
+import { toLocalDateKey } from "./aggregator.ts";
+import type { DailyActivityPoint, NumberFormat } from "./types.ts";
 
 export type DialogThemeColor =
   | "accent"

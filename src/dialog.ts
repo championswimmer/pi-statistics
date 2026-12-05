@@ -6,7 +6,7 @@
  * timeframe & tab switching in memory, and exits cleanly to `/stats settings`.
  */
 import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { aggregateStats } from "./aggregator.js";
+import { aggregateStats } from "./aggregator.ts";
 import {
   formatCost,
   formatDuration,
@@ -20,8 +20,8 @@ import {
   renderActivityHeatmap,
   renderBar,
   type DialogTheme,
-} from "./format.js";
-import type { StatisticsSettings } from "./settings.js";
+} from "./format.ts";
+import type { StatisticsSettings } from "./settings.ts";
 import {
   STATS_TABS,
   STATS_TAB_LABELS,
@@ -36,7 +36,7 @@ import {
   type StatsTab,
   type TimeFrame,
   type ToolSourceMap,
-} from "./types.js";
+} from "./types.ts";
 
 /** Share of terminal rows the floating overlay may occupy. */
 export const DIALOG_MAX_HEIGHT_PERCENT = 82;

@@ -6,8 +6,8 @@
  */
 import * as path from "node:path";
 import type { ToolInfo } from "@earendil-works/pi-coding-agent";
-import { normalizeToolName } from "./scanner.js";
-import type { ToolSourceMap } from "./types.js";
+import { normalizeToolName } from "./scanner.ts";
+import type { ToolSourceMap } from "./types.ts";
 
 export type ToolSourceCandidate = Pick<ToolInfo, "name" | "sourceInfo" | "namespace">;
 
