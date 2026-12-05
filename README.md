@@ -42,8 +42,8 @@ You can combine a timeframe and tab, e.g. `/stats models 7d`.
 
 | Key | Action |
 | --- | --- |
-| `Tab` / `←` `→` / `1`–`4` | Switch tabs |
-| `t` / `r` / `[` `]` | Cycle timeframe (`24h`, `7d`, `30d`, `90d`, `all`) |
+| `Tab` / `Shift+Tab` / `1`–`4` | Switch tabs |
+| `←` `→` / `t` / `r` / `[` `]` | Cycle timeframe (`24h`, `7d`, `30d`, `90d`, `all`) |
 | `↑` `↓` / `j` `k` / `PgUp` `PgDn` | Scroll lists |
 | `e` | Toggle compact (`1.4M`) vs exact (`1,420,105`) numbers |
 | `o` | Cycle model sort (`tokens` → `cost` → `calls`) |
