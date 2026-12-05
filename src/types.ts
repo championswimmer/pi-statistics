@@ -64,6 +64,8 @@ export interface ModelCallRecord {
   fingerprint: string;
   /** `<sessionId>:<entryId>` for Pi `usage` entries to dedupe matching sidecars. */
   usageRefId?: string;
+  /** Number of logical calls represented (defaults to 1 when omitted). */
+  callCount?: number;
 }
 
 export interface ToolCallRecord {
@@ -98,6 +100,8 @@ export interface SidecarCallRecord {
   provider: string;
   model: string;
   usage: TokenUsage;
+  /** Associated Pi session ID when observed live inside a session. */
+  sessionId?: string;
 }
 
 export type ToolSourceMap = ReadonlyMap<string, string>;

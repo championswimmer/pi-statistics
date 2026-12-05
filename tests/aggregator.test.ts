@@ -213,3 +213,114 @@ test("aggregateStats filters timeframes, dedupes forks & sidecars, and attribute
   assert.equal(stats7dNoSub.sessions.subagentCount, 0);
   assert.equal(stats7dNoSub.totals.calls, 3);
 });
+
+test("aggregateStats honors callCount: 0, 1-to-1 dedupes observer sidecars, and updates currentSession", () => {
+  const s1 = makeSession({
+    sessionId: "s-live",
+    filePath: "/tmp/s-live.jsonl",
+    startedAt: NOW - HOUR,
+    endedAt: NOW - 1000,
+    eventTimestamps: [NOW - HOUR, NOW - 1000],
+    modelCalls: [
+      {
+        ts: NOW - 30_000,
+        provider: "typesafe",
+        model: "jev-1.14",
+        kind: "decision",
+        usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.002 },
+        fingerprint: "fp-dec-1",
+      },
+      // Unattributed remainder with callCount: 0 must not inflate calls
+      {
+        ts: NOW - 29_000,
+        provider: "summary",
+        model: "Tools / summaries",
+        kind: "toolResult",
+        usage: { input: 50, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.001 },
+        fingerprint: "fp-rem-0",
+        callCount: 0,
+      },
+    ],
+  });
+
+  const sidecars: SidecarCallRecord[] = [
+    // Observer duplicate matching s1's decision call (within 10s) -> deduped
+    {
+      id: "pi-decision:s-live:dup",
+      ts: NOW - 28_000,
+      source: "pi-statistics",
+      label: "decision",
+      provider: "typesafe",
+      model: "jev-1.14",
+      usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.002 },
+      sessionId: "s-live",
+    },
+    // Genuine repeated call with identical usage & close timestamp -> NOT dropped by 1-to-1 dedupe
+    {
+      id: "pi-decision:s-live:genuine-repeat",
+      ts: NOW - 27_000,
+      source: "pi-statistics",
+      label: "decision",
+      provider: "typesafe",
+      model: "jev-1.14",
+      usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.002 },
+      sessionId: "s-live",
+    },
+    // Another live observer call for current session with zero usage
+    {
+      id: "pi-decision:s-live:zero",
+      ts: NOW - 20_000,
+      source: "pi-statistics",
+      label: "decision",
+      provider: "typesafe",
+      model: "jev-1.14",
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0 },
+      sessionId: "s-live",
+    },
+    // Observer duplicate of an external sidecar (even if external appears later in array)
+    {
+      id: "pi-decision:ext-dup",
+      ts: NOW - 10_000,
+      source: "pi-statistics",
+      label: "decision",
+      provider: "openrouter",
+      model: "typesafe/jev-1.14",
+      usage: { input: 40, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.001 },
+    },
+    {
+      id: "ext-sidecar-1",
+      ts: NOW - 10_500,
+      source: "pi-context-decisions",
+      label: "context",
+      provider: "openrouter",
+      model: "typesafe/jev-1.14",
+      usage: { input: 40, output: 10, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0.001 },
+    },
+  ];
+
+  const stats = aggregateStats({
+    sessions: [s1],
+    sidecars,
+    toolSources: new Map(),
+    timeFrame: "24h",
+    modelSortBy: "calls",
+    includeSubagents: true,
+    idleThresholdMinutes: 15,
+    currentSessionId: "s-live",
+    now: NOW,
+  });
+
+  // 1 (s1 decision) + 0 (remainder) + 1 (genuine repeat) + 1 (zero) + 1 (ext-sidecar-1) = 4 calls
+  assert.equal(stats.totals.calls, 4);
+  assert.equal(stats.allTimeTotals.calls, 4);
+  assert.equal(stats.totals.input, 100 + 50 + 100 + 40);
+
+  // currentSession includes s1 calls + the 2 counted live observer calls with sessionId === "s-live"
+  assert.equal(stats.currentSession.calls, 3);
+  assert.equal(stats.currentSession.input, 250);
+
+  // Remainder row has 0 calls
+  const remainderRow = stats.models.find((m) => m.model === "Tools / summaries");
+  assert.equal(remainderRow?.calls, 0);
+  assert.equal(remainderRow?.totalTokens, 60);
+});

@@ -34,7 +34,7 @@ You can combine a timeframe and tab, e.g. `/stats models 7d`.
 ## What's inside
 
 - **Overview** — compares current session, selected timeframe, and all-time usage (calls, input/output/reasoning, cache read/write, cache hit rate, tool calls, cost) plus streaks and an activity heatmap.
-- **Models** — ranks models by tokens, recorded cost, or calls with cache-hit rates and share bars.
+- **Models** — ranks models (including Pi decision/classifier models) by tokens, recorded cost, or calls with cache-hit rates and share bars.
 - **Tools** — ranks tool calls with error counts, error rates, and live extension/package source attribution.
 - **Sessions** — shows session counts (including subagents), active duration, averages, streaks, and recent sessions.
 
@@ -63,6 +63,18 @@ Settings are saved via [`pi-extension-settings-tui`](https://github.com/champion
 ## Privacy & cache
 
 Everything runs locally from your Pi session files and optional `<agentDir>/<extension>/usage.jsonl` sidecars — no network requests are made. A disposable metadata-only index (never storing prompts, responses, or tool payloads) is cached with mode `0600` at `~/.pi/agent/pi-statistics/cache.json`.
+
+### Decision-model tracking
+
+Pi decision-model (`ModelRegistry.classify()`) calls are included across three integration points:
+
+- **`codemode` scripts**: Completed `models.classify` calls inside `toolResult.details.calls` are attributed to their resolved `provider/model` with `kind: "decision"`.
+- **Session `usage` entries & extension sidecars**: Extensions reporting `type: "usage"` (`pi.appendUsage(...)`) or `<agentDir>/<extension>/usage.jsonl` sidecars are parsed and deduplicated (including zero-usage decision records that specify a `model`).
+- **Live `ctx.modelRegistry.classify()` observer**: Calls made directly by extensions outside `codemode` are observed in memory and persisted metadata-only (timestamps, provider, model, token usage, IDs — never prompts, state, questions, images, or answers) to `~/.pi/agent/pi-statistics/usage.jsonl` (`0600`), deduplicated 1-to-1 against external session `usage` entries and extension sidecars.
+
+**Limitations**:
+- When a single `codemode` execution invokes multiple distinct models (or mixes `models.classify` with `models.generateImages`), Pi records aggregate token counts on the parent tool result rather than per-call token breakdowns; per-call costs are attributed to each decision model and any unattributed token/cost remainder is placed in `"Tools / summaries"` without inflating call counts.
+- Historical or out-of-band direct `classify()` calls made before `pi-statistics` was active (or via non-Pi HTTP clients) are only reflected if the calling extension wrote session `usage` entries or an extension sidecar.
 
 ## License
 

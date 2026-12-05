@@ -12,6 +12,7 @@ import type {
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
 import { aggregateStats } from "./aggregator.ts";
 import { scanAllSessions } from "./cache.ts";
+import { DecisionCallTracker } from "./decision-tracker.ts";
 import {
   DIALOG_MAX_HEIGHT_PERCENT,
   StatsDialog,
@@ -28,7 +29,7 @@ import {
   type StatisticsSettings,
 } from "./settings.ts";
 import { buildToolSourceMap } from "./tool-sources.ts";
-import type { StatsTab, TimeFrame } from "./types.ts";
+import type { SidecarCallRecord, StatsTab, TimeFrame } from "./types.ts";
 
 export type StatsCommandAction =
   | {
@@ -168,10 +169,25 @@ async function runScan(
   });
 }
 
+function mergeSidecars(
+  diskSidecars: readonly SidecarCallRecord[],
+  liveCalls: readonly SidecarCallRecord[],
+): SidecarCallRecord[] {
+  const merged: SidecarCallRecord[] = [];
+  const seenIds = new Set<string>();
+  for (const sidecar of [...liveCalls, ...diskSidecars]) {
+    if (seenIds.has(sidecar.id)) continue;
+    seenIds.add(sidecar.id);
+    merged.push(sidecar);
+  }
+  return merged;
+}
+
 async function handleStatsCommand(
   pi: ExtensionAPI,
   rawArgs: string,
   ctx: ExtensionCommandContext,
+  decisionTracker: DecisionCallTracker,
 ): Promise<void> {
   const parsed = parseStatsArgs(rawArgs);
 
@@ -191,11 +207,13 @@ async function handleStatsCommand(
   let scanResult = await runScan(ctx, settings, Boolean(parsed.forceRescan));
   const currentSessionId = ctx.sessionManager.getSessionId();
   const liveCurrentSession = captureLiveSession(ctx);
+  const getMergedSidecars = () =>
+    mergeSidecars(scanResult.sidecars, decisionTracker.getRecordedCalls());
 
   if (!ctx.hasUI || ctx.mode !== "tui") {
     const stats = aggregateStats({
       sessions: scanResult.sessions,
-      sidecars: scanResult.sidecars,
+      sidecars: getMergedSidecars(),
       toolSources,
       timeFrame: parsed.timeFrame ?? settings.defaultTimeFrame,
       modelSortBy: settings.modelSortBy,
@@ -220,7 +238,7 @@ async function handleStatsCommand(
         const dialog = new StatsDialog(
           {
             sessions: scanResult.sessions,
-            sidecars: scanResult.sidecars,
+            sidecars: getMergedSidecars(),
             toolSources,
             settings,
             currentSessionId,
@@ -244,7 +262,7 @@ async function handleStatsCommand(
               scanResult = await runScan(ctx, settings, true);
               return {
                 sessions: scanResult.sessions,
-                sidecars: scanResult.sidecars,
+                sidecars: getMergedSidecars(),
                 filesScanned: scanResult.stats.filesScanned,
                 scanMs: scanResult.stats.scanMs,
               };
@@ -303,6 +321,28 @@ async function handleStatsCommand(
 }
 
 export default function piStatisticsExtension(pi: ExtensionAPI): void {
+  const decisionTracker = new DecisionCallTracker();
+  let detachDecisionTracker: (() => void) | undefined;
+
+  pi.on("session_start", (_event, ctx) => {
+    detachDecisionTracker = decisionTracker.attach(ctx.modelRegistry, () =>
+      ctx.sessionManager.getSessionId(),
+    );
+  });
+
+  pi.on("session_shutdown", () => {
+    detachDecisionTracker?.();
+    detachDecisionTracker = undefined;
+  });
+
+  pi.on("tool_execution_start", (event) => {
+    decisionTracker.onToolExecutionStart(event.toolName);
+  });
+
+  pi.on("tool_execution_end", (event) => {
+    decisionTracker.onToolExecutionEnd(event.toolName);
+  });
+
   pi.registerCommand("stats", {
     description:
       "Open floating usage statistics dashboard (/stats [24h|7d|30d|90d|all|models|tools|sessions|rescan|settings])",
@@ -315,7 +355,7 @@ export default function piStatisticsExtension(pi: ExtensionAPI): void {
       return matches.length > 0 ? matches : null;
     },
     handler: async (args, ctx) => {
-      await handleStatsCommand(pi, args, ctx);
+      await handleStatsCommand(pi, args, ctx, decisionTracker);
     },
   });
 }
