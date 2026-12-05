@@ -1,0 +1,71 @@
+{
+  "name": "pi-statistics",
+  "version": "0.1.0",
+  "description": "pi extension: floating TUI usage statistics dashboard (models, tools, sessions, timeframes, settings)",
+  "type": "module",
+  "license": "MIT",
+  "author": "Arnav Gupta <championswimmer@gmail.com>",
+  "homepage": "https://github.com/championswimmer/pi-statistics#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/championswimmer/pi-statistics.git"
+  },
+  "bugs": {
+    "url": "https://github.com/championswimmer/pi-statistics/issues"
+  },
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "stats",
+    "statistics",
+    "tokens",
+    "usage",
+    "dashboard",
+    "tui"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "pi": {
+    "extensions": [
+      "./dist/index.js"
+    ]
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist",
+    "check": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "prepublishOnly": "npm run check && npm test && npm run build"
+  },
+  "dependencies": {
+    "pi-extension-settings-tui": "^0.9.1"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.5.0",
+    "@earendil-works/pi-tui": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.5.0",
+    "@earendil-works/pi-tui": "^1.5.2",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,14 @@
+tests/
+src/
+tsconfig*.json
+AGENTS.md
+CHANGELOG.md
+package-lock.json
+.github/
+cliff.toml
+RELEASE_NOTES.md
+.idea/
+.vscode/
+*.tgz
+*.log
+.env*
