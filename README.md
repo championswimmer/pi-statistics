@@ -2,8 +2,10 @@
 
 [![npm version](https://img.shields.io/npm/v/pi-statistics?style=flat-square)](https://www.npmjs.com/package/pi-statistics)
 [![npm downloads](https://img.shields.io/npm/dm/pi-statistics?style=flat-square)](https://www.npmjs.com/package/pi-statistics)
+[![CI](https://github.com/championswimmer/pi-statistics/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/championswimmer/pi-statistics/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
 
-A [pi](https://github.com/badlogic/pi-mono) extension that opens a floating TUI usage statistics dashboard via `/stats` — tracking models, tools, sessions, and timeframes from your local Pi session history without cluttering the status bar.
+A [pi](https://pi.dev) extension that opens a floating TUI usage statistics dashboard via `/stats` — tracking models, tools, sessions, and timeframes from your local Pi session history without cluttering the status bar.
 
 ## Install
 
@@ -68,12 +70,16 @@ Everything runs locally from your Pi session files and optional `<agentDir>/<ext
 
 ## Check out my other Pi extensions
 
+- [![pi-auto-theme](https://img.shields.io/badge/🎨_pi--auto--theme-blue?style=flat-square)](https://github.com/championswimmer/pi-auto-theme) — Auto-syncs Pi theme with OS dark/light mode.
 - [![pi-background-monitor](https://img.shields.io/badge/🖥️_pi--background--monitor-lightgrey?style=flat-square)](https://github.com/championswimmer/pi-background-monitor) — Dedicated tmux background job monitoring.
 - [![pi-cache-graph](https://img.shields.io/badge/📊_pi--cache--graph-orange?style=flat-square)](https://github.com/championswimmer/pi-cache-graph) — Real-time prompt cache hit rates and token metrics.
 - [![pi-checklist](https://img.shields.io/badge/✅_pi--checklist-teal?style=flat-square)](https://github.com/championswimmer/pi-checklist) — Session task checklist with dependencies and a TUI renderer.
 - [![pi-context-decisions](https://img.shields.io/badge/🧠_pi--context--decisions-indigo?style=flat-square)](https://github.com/championswimmer/pi-context-decisions) — Selects relevant skills and optionally filters tools for each task.
 - [![pi-context-prune](https://img.shields.io/badge/✂️_pi--context--prune-green?style=flat-square)](https://github.com/championswimmer/pi-context-prune) — Prunes verbose tool outputs from context while preserving history.
 - [![pi-context-usage](https://img.shields.io/badge/🪟_pi--context--usage-purple?style=flat-square)](https://github.com/championswimmer/pi-context-usage) — Dot-grid visualization of context window token usage.
+- [![pi-extension-settings-tui](https://img.shields.io/badge/⚙️_pi--extension--settings--tui-slate?style=flat-square)](https://github.com/championswimmer/pi-extension-settings-tui) — Declarative TUI settings dialog & layered JSON persistence library.
 - [![pi-faster](https://img.shields.io/badge/🚀_pi--faster-red?style=flat-square)](https://github.com/championswimmer/pi-faster) — Toggle provider fast mode (priority tier) with `/fast`.
 - [![pi-gauge](https://img.shields.io/badge/⚡_pi--gauge-yellow?style=flat-square)](https://github.com/championswimmer/pi-gauge) — Live tokens/sec and TTFT in the status bar.
+- [![pi-gh-footer](https://img.shields.io/badge/🐙_pi--gh--footer-black?style=flat-square)](https://github.com/championswimmer/pi-gh-footer) — Compact GitHub PR status widgets for Pi.
 - [![pi-subagent-manager](https://img.shields.io/badge/🤖_pi--subagent--manager-blue?style=flat-square)](https://github.com/championswimmer/pi-subagent-manager) — Delegate work to parallel subagents and monitor their progress.
+- [![pi-subscription-meter](https://img.shields.io/badge/💳_pi--subscription--meter-red?style=flat-square)](https://github.com/championswimmer/pi-subscription-meter) — Tracks subscription quotas and rate limits across AI providers.
