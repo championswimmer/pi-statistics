@@ -5,6 +5,7 @@ AGENTS.md
 CHANGELOG.md
 package-lock.json
 .github/
+.agents/
 cliff.toml
 RELEASE_NOTES.md
 .idea/

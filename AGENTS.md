@@ -71,7 +71,9 @@ npm run build && pi -e ./dist/index.js
 
 ## Releasing
 
-Commits follow Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`). To release:
-1. Bump `version` in `package.json` and commit to `main`.
-2. `git tag vX.Y.Z && git push --tags`.
-3. `.github/workflows/release.yml` validates tag/version, runs `check` + `test` + `build`, publishes to npm with OIDC provenance, creates the GitHub release via `git-cliff`, and updates `CHANGELOG.md`.
+Follow [`.agents/skills/release/SKILL.md`](.agents/skills/release/SKILL.md). Releases are strictly tag-driven via `.github/workflows/release.yml` (npm OIDC trusted publishing) and `gh` releases — **never run `npm publish` locally**.
+
+Commits follow Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`). Summary:
+1. Validate cleanly on `main` (`npm run check && npm test && npm run build && npm pack --dry-run`).
+2. Bump with `npm version <major|minor|patch> -m "chore: release v%s"` (or tag `v0.1.0` directly for the initial tagged release since `package.json` is already `0.1.0`) and `git push --atomic origin main "$TAG"`.
+3. Watch `.github/workflows/release.yml` with `gh run watch`, verify npm (`npm view`) and the GitHub Release (`gh release view` / `gh release edit`), and `git pull --ff-only origin main` to pick up the automated `CHANGELOG.md` commit.
