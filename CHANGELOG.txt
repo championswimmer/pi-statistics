@@ -1,0 +1,9 @@
+## [0.3.0]
+
+- [#4](https://github.com/championswimmer/pi-statistics/pull/4) feat: map Left/Right arrows to timeframes and Tab/Shift+Tab to dashboard tabs
+- [#5](https://github.com/championswimmer/pi-statistics/pull/5) feat: track Pi decision-model calls in /stats
+- [#6](https://github.com/championswimmer/pi-statistics/pull/6) feat: add toggle to group /stats by model name
+
+## [0.2.0]
+
+- [Compare v0.2.0](https://github.com/championswimmer/pi-statistics/commits/v0.2.0)
