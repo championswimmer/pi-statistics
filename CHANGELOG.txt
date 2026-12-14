@@ -1,3 +1,7 @@
+## [0.4.0]
+
+- [#7](https://github.com/championswimmer/pi-statistics/pull/7) feat: add compact per-version PR changelogs
+
 ## [0.3.0]
 
 - [#4](https://github.com/championswimmer/pi-statistics/pull/4) feat: map Left/Right arrows to timeframes and Tab/Shift+Tab to dashboard tabs
